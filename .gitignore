@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.cloudflare/
+dist/
+coverage/
+.dev.vars
+.env
+.env.*
+!.dev.vars.example
+*.tsbuildinfo

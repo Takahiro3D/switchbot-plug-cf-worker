@@ -1,0 +1,258 @@
+import type { DeviceSummary, ReadingInput, ReadingResponse, ReadingRow } from "./types";
+import { ValidationError } from "./validation";
+
+export const MAX_SUMMARY_ROWS = 50_000;
+
+export interface QueryReadingsParams {
+  mac: string | null;
+  fromMs: number | null;
+  toMs: number | null;
+  limit: number;
+  order: "asc" | "desc";
+}
+
+export interface SummaryQueryParams {
+  mac: string | null;
+  fromMs: number;
+  toMs: number;
+  maxGapSec: number;
+}
+
+interface SummaryRow {
+  mac: string;
+  ts_ms: number;
+  power_w: number;
+  is_on: number;
+}
+
+function buildTimeRangeFilter(
+  mac: string | null,
+  fromMs: number | null,
+  toMs: number | null,
+): { whereSql: string; bindings: Array<string | number> } {
+  const clauses: string[] = [];
+  const bindings: Array<string | number> = [];
+
+  if (mac !== null) {
+    clauses.push("mac = ?");
+    bindings.push(mac);
+  }
+  if (fromMs !== null) {
+    clauses.push("ts_ms >= ?");
+    bindings.push(fromMs);
+  }
+  if (toMs !== null) {
+    clauses.push("ts_ms <= ?");
+    bindings.push(toMs);
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  return { whereSql, bindings };
+}
+
+function toReadingResponse(row: ReadingRow): ReadingResponse {
+  return {
+    id: row.id,
+    mac: row.mac,
+    ts_ms: row.ts_ms,
+    timestamp: new Date(row.ts_ms).toISOString(),
+    sequence: row.sequence,
+    is_on: row.is_on === 1,
+    power_w: row.power_w,
+    overload: row.overload === 1,
+    delay_flag: row.delay_flag === 1,
+    timer_flag: row.timer_flag === 1,
+    sync_utc_time_flag: row.sync_utc_time_flag === 1,
+    wifi_rssi: row.wifi_rssi,
+    ble_rssi: row.ble_rssi,
+    received_at_ms: row.received_at_ms,
+  };
+}
+
+/**
+ * Insert a validated batch of telemetry rows using D1 batch() and INSERT OR IGNORE
+ * so client retries remain idempotent.
+ */
+export async function insertReadingsBatch(
+  db: D1Database,
+  readings: ReadingInput[],
+  receivedAtMs: number,
+): Promise<{ inserted: number; duplicatesIgnored: number }> {
+  const insertSql = `
+    INSERT OR IGNORE INTO plug_readings (
+      mac, ts_ms, sequence, is_on, power_w, overload,
+      delay_flag, timer_flag, sync_utc_time_flag,
+      wifi_rssi, ble_rssi, received_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `;
+  const template = db.prepare(insertSql);
+
+  const statements = readings.map((r) =>
+    template.bind(
+      r.mac,
+      r.ts_ms,
+      r.sequence,
+      r.is_on ? 1 : 0,
+      r.power_w,
+      r.overload ? 1 : 0,
+      r.delay_flag ? 1 : 0,
+      r.timer_flag ? 1 : 0,
+      r.sync_utc_time_flag ? 1 : 0,
+      r.wifi_rssi,
+      r.ble_rssi,
+      receivedAtMs,
+    ),
+  );
+
+  const results = await db.batch(statements);
+  let inserted = 0;
+  for (const res of results) {
+    inserted += res.meta.changes ?? 0;
+  }
+
+  return {
+    inserted,
+    duplicatesIgnored: readings.length - inserted,
+  };
+}
+
+/**
+ * Fetch stored readings ordered by packet timestamp.
+ */
+export async function queryReadings(
+  db: D1Database,
+  params: QueryReadingsParams,
+): Promise<ReadingResponse[]> {
+  const { whereSql, bindings } = buildTimeRangeFilter(
+    params.mac,
+    params.fromMs,
+    params.toMs,
+  );
+  const orderSql = params.order === "asc" ? "ASC" : "DESC";
+  const sql = `
+    SELECT
+      id, mac, ts_ms, sequence, is_on, power_w, overload,
+      delay_flag, timer_flag, sync_utc_time_flag,
+      wifi_rssi, ble_rssi, received_at_ms
+    FROM plug_readings
+    ${whereSql}
+    ORDER BY ts_ms ${orderSql}, id ${orderSql}
+    LIMIT ?
+  `;
+
+  const { results } = await db
+    .prepare(sql)
+    .bind(...bindings, params.limit)
+    .all<ReadingRow>();
+
+  return results.map(toReadingResponse);
+}
+
+function summarizeDeviceRows(rows: SummaryRow[], maxGapSec: number): DeviceSummary {
+  const first = rows[0]!;
+  const last = rows[rows.length - 1]!;
+
+  let energyWs = 0;
+  let coveredSeconds = 0;
+  let gapsSkipped = 0;
+  let onCount = first.is_on === 1 ? 1 : 0;
+  let sumPower = first.power_w;
+  let minPower = first.power_w;
+  let maxPower = first.power_w;
+
+  for (let i = 1; i < rows.length; i++) {
+    const prev = rows[i - 1]!;
+    const curr = rows[i]!;
+
+    if (curr.is_on === 1) {
+      onCount += 1;
+    }
+    sumPower += curr.power_w;
+    if (curr.power_w < minPower) {
+      minPower = curr.power_w;
+    }
+    if (curr.power_w > maxPower) {
+      maxPower = curr.power_w;
+    }
+
+    const dtSec = (curr.ts_ms - prev.ts_ms) / 1000;
+    if (dtSec > 0 && dtSec <= maxGapSec) {
+      energyWs += ((prev.power_w + curr.power_w) / 2) * dtSec;
+      coveredSeconds += dtSec;
+    } else if (dtSec > maxGapSec) {
+      gapsSkipped += 1;
+    }
+  }
+
+  const avgPowerW =
+    coveredSeconds > 0 ? energyWs / coveredSeconds : sumPower / rows.length;
+
+  return {
+    mac: first.mac,
+    reading_count: rows.length,
+    on_reading_count: onCount,
+    first_ts_ms: first.ts_ms,
+    last_ts_ms: last.ts_ms,
+    first_timestamp: new Date(first.ts_ms).toISOString(),
+    last_timestamp: new Date(last.ts_ms).toISOString(),
+    covered_seconds: Math.round(coveredSeconds * 1000) / 1000,
+    gaps_skipped: gapsSkipped,
+    energy_wh: Math.round((energyWs / 3600) * 10000) / 10000,
+    avg_power_w: Math.round(avgPowerW * 100) / 100,
+    min_power_w: minPower,
+    max_power_w: maxPower,
+  };
+}
+
+/**
+ * Compute per-device short-term energy aggregation using trapezoidal integration
+ * across consecutive readings within maxGapSec.
+ */
+export async function summarizeReadings(
+  db: D1Database,
+  params: SummaryQueryParams,
+): Promise<DeviceSummary[]> {
+  const { whereSql, bindings } = buildTimeRangeFilter(
+    params.mac,
+    params.fromMs,
+    params.toMs,
+  );
+  const sql = `
+    SELECT mac, ts_ms, power_w, is_on
+    FROM plug_readings
+    ${whereSql}
+    ORDER BY mac ASC, ts_ms ASC
+    LIMIT ?
+  `;
+
+  const { results } = await db
+    .prepare(sql)
+    .bind(...bindings, MAX_SUMMARY_ROWS + 1)
+    .all<SummaryRow>();
+
+  if (results.length > MAX_SUMMARY_ROWS) {
+    throw new ValidationError(
+      `Query matched more than ${MAX_SUMMARY_ROWS} readings; narrow the from/to window or filter by mac`,
+    );
+  }
+
+  if (results.length === 0) {
+    return [];
+  }
+
+  const grouped = new Map<string, SummaryRow[]>();
+  for (const row of results) {
+    const list = grouped.get(row.mac);
+    if (list) {
+      list.push(row);
+    } else {
+      grouped.set(row.mac, [row]);
+    }
+  }
+
+  const summaries: DeviceSummary[] = [];
+  for (const deviceRows of grouped.values()) {
+    summaries.push(summarizeDeviceRows(deviceRows, params.maxGapSec));
+  }
+  return summaries;
+}

@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local development (`cf dev`).
+# Never commit .dev.vars to version control.
+API_TOKEN=change-me-local-dev-token
