@@ -198,18 +198,13 @@ A missing or empty `API_TOKEN` configuration returns HTTP `500`:
 
 ## Development
 
+Account-specific Wrangler configuration is not included. Use your own
+configuration file when running the Worker locally:
+
 ```bash
 npm install
 cp .dev.vars.example .dev.vars
 npm run typecheck
 npm test
-npm run dev
+npm run dev -- --config /path/to/your/wrangler.toml
 ```
-
-## Deploy (with `cf` CLI)
-
-```bash
-npm run deploy
-```
-
-Set the `API_TOKEN` secret and apply `migrations/0001_create_plug_readings.sql` to your D1 database before production use.

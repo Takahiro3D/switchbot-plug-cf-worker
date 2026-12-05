@@ -7,8 +7,6 @@
     "dev": "wrangler dev",
     "build": "wrangler deploy --dry-run --outdir dist",
     "deploy": "wrangler deploy",
-    "dev:validation": "wrangler dev --config wrangler.validation.toml",
-    "deploy:validation": "wrangler deploy --config wrangler.validation.toml",
     "types": "cf workers types",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
