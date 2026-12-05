@@ -14,7 +14,8 @@ export default defineConfig({
       },
       traces: {
         enabled: true,
-        headSamplingRate: 0.1,
+        //　Reduce the sampling rate as the number of devices increases.
+        headSamplingRate: 1,
       },
     },
     env: {
