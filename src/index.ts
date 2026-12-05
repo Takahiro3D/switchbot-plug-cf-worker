@@ -10,6 +10,12 @@ import {
   ValidationError,
 } from "./validation";
 
+/**
+ * Parse "from" and "to" query parameters into Unix epoch milliseconds.
+ * If "from" is not provided, use the defaultFromMs value.
+ * If "to" is not provided, use the current time.
+ * Throws ValidationError if the parameters are invalid or if from > to.
+ */
 function parseTimeBounds(url: URL, defaultFromMs: number | null): {
   fromMs: number | null;
   toMs: number | null;
@@ -40,6 +46,11 @@ function parseTimeBounds(url: URL, defaultFromMs: number | null): {
   return { fromMs, toMs };
 }
 
+/**
+ * Parse an optional "mac" query parameter and normalize it.
+ * Returns null if the parameter is not provided or empty.
+ * Throws ValidationError if the parameter is provided but invalid.
+ */
 function parseOptionalMac(url: URL): string | null {
   const macParam = url.searchParams.get("mac");
   if (macParam === null || macParam.trim() === "") {

@@ -1,3 +1,10 @@
+/**
+ * Types for SwitchBot Plug Mini readings and summaries.
+ */
+
+/**
+ * Normalized and validated device reading data.
+ */
 export interface ReadingInput {
   mac: string;
   ts_ms: number;
@@ -12,6 +19,10 @@ export interface ReadingInput {
   ble_rssi: number | null;
 }
 
+/**
+ * Device reading data as stored in SQLite.
+ * Boolean database flags are represented as 0 or 1.
+ */
 export interface ReadingRow {
   id: number;
   mac: string;
@@ -28,6 +39,10 @@ export interface ReadingRow {
   received_at_ms: number;
 }
 
+/**
+ * Device reading data exposed by the API.
+ * SQLite-derived flags are converted to boolean values.
+ */
 export interface ReadingResponse {
   id: number;
   mac: string;
@@ -45,6 +60,9 @@ export interface ReadingResponse {
   received_at_ms: number;
 }
 
+/**
+ * Results of aggregating multiple reading data per device.
+ */
 export interface DeviceSummary {
   mac: string;
   reading_count: number;
