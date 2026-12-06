@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "build": "wrangler deploy --dry-run --outdir dist",
+    "build": "wrangler deploy --dry-run --outdir dist --config wrangler.validation.toml",
     "deploy": "wrangler deploy",
     "types": "cf workers types",
     "typecheck": "tsc --noEmit",

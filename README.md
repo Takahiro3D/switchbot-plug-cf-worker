@@ -2,6 +2,8 @@
 
 Cloudflare Workers + D1 backend for storing and querying SwitchBot Plug Mini BLE telemetry.
 
+[![CI](https://github.com/Takahiro3D/switchbot-plug-cf-worker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Takahiro3D/switchbot-plug-cf-worker/actions/workflows/ci.yml?query=branch%3Amain)
+
 ## Endpoints
 
 - `GET /health` — Health check (`200 {"status":"ok"}`, no auth)
@@ -198,13 +200,61 @@ A missing or empty `API_TOKEN` configuration returns HTTP `500`:
 
 ## Development
 
-Account-specific Wrangler configuration is not included. Use your own
-configuration file when running the Worker locally:
+The repository includes `wrangler.validation.toml` for the shared validation
+Worker and its dedicated D1 database. It contains resource identifiers, not
+credentials. For local development:
 
 ```bash
 npm install
 cp .dev.vars.example .dev.vars
+npm run types
 npm run typecheck
 npm test
-npm run dev -- --config /path/to/your/wrangler.toml
+npm run dev -- --config wrangler.validation.toml
 ```
+
+## CI and validation previews
+
+Pull requests run `npm ci`, type checking, tests, and a dry-run build. A
+same-repository pull request then deploys a Worker named
+`switchbot-plug-worker-pr-<number>` and runs API smoke tests with synthetic
+data. The preview URL and smoke-test result are posted to the pull request.
+Closing the pull request deletes its Worker. Fork pull requests never receive
+Cloudflare secrets and fail the required `fork-pr-check`.
+
+After a successful CI run on `main`, the existing
+`switchbot-plug-worker-validation` Worker is updated and smoke-tested. Its URL
+is `https://switchbot-plug-worker-validation.<CLOUDFLARE_WORKERS_SUBDOMAIN>.workers.dev`;
+the latest run and result are available in the
+[main CI workflow](https://github.com/Takahiro3D/switchbot-plug-cf-worker/actions/workflows/ci.yml?query=branch%3Amain).
+
+Both kinds of preview use the shared, non-production D1 database configured in
+`wrangler.validation.toml`. Smoke tests write synthetic readings to that
+database. Do not use real device data or production credentials in previews.
+
+### GitHub configuration
+
+Configure these repository secrets:
+
+- `CLOUDFLARE_API_TOKEN`: Cloudflare API token scoped to the account with
+  permission to manage Workers and D1.
+- `CLOUDFLARE_ACCOUNT_ID`: Cloudflare account ID used by Wrangler.
+- `PREVIEW_API_TOKEN`: a dedicated non-production Bearer token for the
+  validation Workers.
+
+Configure this repository variable:
+
+- `CLOUDFLARE_WORKERS_SUBDOMAIN`: the account's `workers.dev` subdomain, without
+  `.workers.dev`.
+
+Require these status checks on pull requests targeting `main`:
+`CI / ci`, `CI / fork-pr-check`, and `CI / preview`. In particular,
+`CI / fork-pr-check` must be required so fork pull requests cannot be merged.
+
+## Production
+
+Production resources, credentials, and release procedures are intentionally
+not provided by this repository or its CI setup. Each deployer is responsible
+for managing their own production configuration and release process. Keep
+production credentials out of source control and public CI, and use a
+production database separate from the validation database.
