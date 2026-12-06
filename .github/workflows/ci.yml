@@ -1,0 +1,212 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+      - closed
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: ci
+    if: github.event_name != 'pull_request' || github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  fork-pr-check:
+    name: fork-pr-check
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a same-repository pull request
+        env:
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+            echo "::error::Pull requests from forks cannot be merged."
+            exit 1
+          fi
+
+  preview:
+    name: preview
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    needs:
+      - ci
+      - fork-pr-check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Deploy pull request preview
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKERS_SUBDOMAIN: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+          API_TOKEN: ${{ secrets.PREVIEW_API_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is not configured."; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is not configured."; exit 1; }
+          test -n "$CLOUDFLARE_WORKERS_SUBDOMAIN" || { echo "::error::CLOUDFLARE_WORKERS_SUBDOMAIN is not configured."; exit 1; }
+          test -n "$API_TOKEN" || { echo "::error::PREVIEW_API_TOKEN is not configured."; exit 1; }
+
+          worker_name="switchbot-plug-worker-pr-${PR_NUMBER}"
+          npx wrangler d1 migrations apply switchbot-plug-db-validation \
+            --remote --config wrangler.validation.toml
+          npx wrangler deploy --config wrangler.validation.toml --name "$worker_name"
+          printf '%s' "$API_TOKEN" | npx wrangler secret put API_TOKEN \
+            --name "$worker_name" --config wrangler.validation.toml
+
+          preview_url="https://${worker_name}.${CLOUDFLARE_WORKERS_SUBDOMAIN}.workers.dev"
+          echo "url=$preview_url" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Pull request preview"
+            echo
+            echo "[$preview_url]($preview_url)"
+            echo
+            echo "Worker: \`$worker_name\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Smoke test preview
+        id: smoke
+        env:
+          WORKER_URL: ${{ steps.deploy.outputs.url }}
+          API_TOKEN: ${{ secrets.PREVIEW_API_TOKEN }}
+        run: node scripts/smoke-test.mjs
+      - name: Report preview on pull request
+        if: always() && steps.deploy.outputs.url != ''
+        uses: actions/github-script@v7
+        env:
+          PREVIEW_URL: ${{ steps.deploy.outputs.url }}
+          SMOKE_RESULT: ${{ steps.smoke.outcome }}
+        with:
+          script: |
+            const marker = "<!-- switchbot-plug-preview -->";
+            const body = [
+              marker,
+              "## Worker preview",
+              "",
+              `URL: ${process.env.PREVIEW_URL}`,
+              `Smoke test: **${process.env.SMOKE_RESULT}**`,
+            ].join("\n");
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((comment) => comment.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  preview-cleanup:
+    name: preview-cleanup
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Delete pull request preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          npx wrangler delete "switchbot-plug-worker-pr-${PR_NUMBER}" \
+            --force --config wrangler.validation.toml
+
+  main-preview:
+    name: main-preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Deploy main preview
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKERS_SUBDOMAIN: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+          API_TOKEN: ${{ secrets.PREVIEW_API_TOKEN }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is not configured."; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is not configured."; exit 1; }
+          test -n "$CLOUDFLARE_WORKERS_SUBDOMAIN" || { echo "::error::CLOUDFLARE_WORKERS_SUBDOMAIN is not configured."; exit 1; }
+          test -n "$API_TOKEN" || { echo "::error::PREVIEW_API_TOKEN is not configured."; exit 1; }
+
+          worker_name="switchbot-plug-worker-validation"
+          npx wrangler d1 migrations apply switchbot-plug-db-validation \
+            --remote --config wrangler.validation.toml
+          npx wrangler deploy --config wrangler.validation.toml
+          printf '%s' "$API_TOKEN" | npx wrangler secret put API_TOKEN \
+            --name "$worker_name" --config wrangler.validation.toml
+
+          preview_url="https://${worker_name}.${CLOUDFLARE_WORKERS_SUBDOMAIN}.workers.dev"
+          echo "url=$preview_url" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Main validation preview"
+            echo
+            echo "[$preview_url]($preview_url)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Smoke test main preview
+        env:
+          WORKER_URL: ${{ steps.deploy.outputs.url }}
+          API_TOKEN: ${{ secrets.PREVIEW_API_TOKEN }}
+        run: node scripts/smoke-test.mjs

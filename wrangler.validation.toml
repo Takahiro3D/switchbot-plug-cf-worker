@@ -1,0 +1,22 @@
+name = "switchbot-plug-worker-validation"
+main = "src/index.ts"
+compatibility_date = "2026-11-27"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
+
+[[d1_databases]]
+binding = "DB"
+database_name = "switchbot-plug-db-validation"
+database_id = "3024cbb6-8d40-4859-a87f-75381254cf14"
