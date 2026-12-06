@@ -5,22 +5,33 @@ if (!workerUrl || !apiToken) {
   throw new Error("WORKER_URL and API_TOKEN must be configured.");
 }
 
-async function requestJson(path, init) {
-  const response = await fetch(`${workerUrl}${path}`, init);
-  const body = await response.text();
-  let data;
+async function requestJson(path, init, retries = 5) {
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    const response = await fetch(`${workerUrl}${path}`, init);
+    const body = await response.text();
+    let data;
 
-  try {
-    data = JSON.parse(body);
-  } catch {
-    throw new Error(`${path} returned non-JSON response (HTTP ${response.status}).`);
-  }
+    try {
+      data = JSON.parse(body);
+    } catch {
+      throw new Error(`${path} returned non-JSON response (HTTP ${response.status}).`);
+    }
 
-  if (!response.ok) {
+    if (response.ok) {
+      return data;
+    }
+
+    const isSecretPropagationDelay =
+      response.status === 500 &&
+      data?.error === "Server authentication is not configured";
+    if (isSecretPropagationDelay && attempt < retries) {
+      console.log(`Waiting for Worker secret propagation (attempt ${attempt}/${retries})...`);
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      continue;
+    }
+
     throw new Error(`${path} returned HTTP ${response.status}: ${body}`);
   }
-
-  return data;
 }
 
 const health = await requestJson("/health");

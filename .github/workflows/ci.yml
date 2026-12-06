@@ -60,6 +60,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -88,6 +89,7 @@ jobs:
           npx wrangler deploy --config wrangler.validation.toml --name "$worker_name"
           printf '%s' "$API_TOKEN" | npx wrangler secret put API_TOKEN \
             --name "$worker_name" --config wrangler.validation.toml
+          sleep 5
 
           preview_url="https://${worker_name}.${CLOUDFLARE_WORKERS_SUBDOMAIN}.workers.dev"
           echo "url=$preview_url" >> "$GITHUB_OUTPUT"
@@ -198,6 +200,7 @@ jobs:
           npx wrangler deploy --config wrangler.validation.toml
           printf '%s' "$API_TOKEN" | npx wrangler secret put API_TOKEN \
             --name "$worker_name" --config wrangler.validation.toml
+          sleep 5
 
           preview_url="https://${worker_name}.${CLOUDFLARE_WORKERS_SUBDOMAIN}.workers.dev"
           echo "url=$preview_url" >> "$GITHUB_OUTPUT"
