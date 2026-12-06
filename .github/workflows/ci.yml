@@ -1,16 +1,12 @@
 name: CI
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
     types:
       - opened
       - synchronize
       - reopened
       - ready_for_review
-      - closed
 
 permissions:
   contents: read
@@ -18,7 +14,6 @@ permissions:
 jobs:
   ci:
     name: ci
-    if: github.event_name != 'pull_request' || github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +30,6 @@ jobs:
 
   fork-pr-check:
     name: fork-pr-check
-    if: github.event_name == 'pull_request' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - name: Require a same-repository pull request
@@ -49,10 +43,7 @@ jobs:
 
   preview:
     name: preview
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.action != 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository
     needs:
       - ci
       - fork-pr-check
@@ -144,73 +135,3 @@ jobs:
               });
             }
 
-  preview-cleanup:
-    name: preview-cleanup
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - run: npm ci
-      - name: Delete pull request preview
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          npx wrangler delete "switchbot-plug-worker-pr-${PR_NUMBER}" \
-            --force --config wrangler.validation.toml
-
-  main-preview:
-    name: main-preview
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: ci
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - run: npm ci
-      - name: Deploy main preview
-        id: deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_WORKERS_SUBDOMAIN: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
-          API_TOKEN: ${{ secrets.PREVIEW_API_TOKEN }}
-        run: |
-          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is not configured."; exit 1; }
-          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is not configured."; exit 1; }
-          test -n "$CLOUDFLARE_WORKERS_SUBDOMAIN" || { echo "::error::CLOUDFLARE_WORKERS_SUBDOMAIN is not configured."; exit 1; }
-          test -n "$API_TOKEN" || { echo "::error::PREVIEW_API_TOKEN is not configured."; exit 1; }
-
-          worker_name="switchbot-plug-worker-validation"
-          npx wrangler d1 migrations apply switchbot-plug-db-validation \
-            --remote --config wrangler.validation.toml
-          npx wrangler deploy --config wrangler.validation.toml
-          printf '%s' "$API_TOKEN" | npx wrangler secret put API_TOKEN \
-            --name "$worker_name" --config wrangler.validation.toml
-          sleep 5
-
-          preview_url="https://${worker_name}.${CLOUDFLARE_WORKERS_SUBDOMAIN}.workers.dev"
-          echo "url=$preview_url" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Main validation preview"
-            echo
-            echo "[$preview_url]($preview_url)"
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Smoke test main preview
-        env:
-          WORKER_URL: ${{ steps.deploy.outputs.url }}
-          API_TOKEN: ${{ secrets.PREVIEW_API_TOKEN }}
-        run: node scripts/smoke-test.mjs
