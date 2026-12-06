@@ -207,6 +207,7 @@ credentials. For local development:
 ```bash
 npm install
 cp .dev.vars.example .dev.vars
+npm run types
 npm run typecheck
 npm test
 npm run dev -- --config wrangler.validation.toml
