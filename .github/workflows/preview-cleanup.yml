@@ -27,5 +27,16 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          npx wrangler delete "switchbot-plug-worker-pr-${PR_NUMBER}" \
-            --force --config wrangler.validation.toml
+          set +e
+          OUTPUT=$(npx wrangler delete "switchbot-plug-worker-pr-${PR_NUMBER}" \
+            --force --config wrangler.validation.toml 2>&1)
+          STATUS=$?
+          set -e
+          echo "$OUTPUT"
+          if [ $STATUS -ne 0 ]; then
+            if echo "$OUTPUT" | grep -qiE "does not exist|not found|10007"; then
+              echo "Worker already deleted or does not exist; skipping."
+              exit 0
+            fi
+            exit $STATUS
+          fi
