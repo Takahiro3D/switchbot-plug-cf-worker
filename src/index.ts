@@ -1,5 +1,5 @@
 import { verifyBearerToken } from "./auth";
-import { insertReadingsBatch, queryReadings, summarizeReadings } from "./db";
+import { insertReadingsBatch, queryDashboardSeries, queryReadings, summarizeReadings } from "./db";
 import {
   DEFAULT_MAX_GAP_SEC,
   DEFAULT_QUERY_LIMIT,
@@ -169,6 +169,60 @@ async function handleGetSummary(url: URL, env: Env): Promise<Response> {
   });
 }
 
+function tokyoDateStart(year: number, month: number, day: number): number {
+  return Date.UTC(year, month - 1, day) - 9 * 60 * 60 * 1000;
+}
+
+function parseDashboardPeriod(url: URL, now: Date): {
+  period: "day" | "month" | "year";
+  fromMs: number;
+  toMs: number;
+  bucketMs: number;
+} {
+  const period = url.searchParams.get("period") ?? "day";
+  const value = url.searchParams.get("date");
+  if (period === "day") {
+    const date = value ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo" }).format(now);
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!match) throw new ValidationError("date must use YYYY-MM-DD for period=day");
+    const [, y, m, d] = match;
+    const fromMs = tokyoDateStart(Number(y), Number(m), Number(d));
+    const check = new Date(fromMs + 9 * 60 * 60 * 1000);
+    if (check.getUTCFullYear() !== Number(y) || check.getUTCMonth() + 1 !== Number(m) || check.getUTCDate() !== Number(d)) {
+      throw new ValidationError("date is not a valid calendar date");
+    }
+    return { period, fromMs, toMs: fromMs + 86_400_000, bucketMs: 900_000 };
+  }
+  if (period === "month") {
+    const date = value ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit" }).format(now);
+    const match = /^(\d{4})-(\d{2})$/.exec(date);
+    if (!match || Number(match[2]) < 1 || Number(match[2]) > 12) throw new ValidationError("date must use YYYY-MM for period=month");
+    const year = Number(match[1]); const month = Number(match[2]);
+    return { period, fromMs: tokyoDateStart(year, month, 1), toMs: tokyoDateStart(year, month + 1, 1), bucketMs: 86_400_000 };
+  }
+  if (period === "year") {
+    const date = value ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo", year: "numeric" }).format(now);
+    if (!/^\d{4}$/.test(date)) throw new ValidationError("date must use YYYY for period=year");
+    const year = Number(date);
+    return { period, fromMs: tokyoDateStart(year, 1, 1), toMs: tokyoDateStart(year + 1, 1, 1), bucketMs: 31 * 86_400_000 };
+  }
+  throw new ValidationError("period must be 'day', 'month', or 'year'");
+}
+
+async function handleDashboardSeries(url: URL, env: Env): Promise<Response> {
+  const macParam = url.searchParams.get("mac") ?? "0C:4E:A0:36:08:46";
+  const mac = normalizeMac(macParam);
+  if (!mac) throw new ValidationError("mac must be a valid MAC address");
+  const range = parseDashboardPeriod(url, new Date());
+  const maxGapParam = url.searchParams.get("max_gap_sec");
+  const maxGapSec = maxGapParam === null ? 120 : Number(maxGapParam);
+  if (!Number.isFinite(maxGapSec) || maxGapSec <= 0 || maxGapSec > 3600) {
+    throw new ValidationError("max_gap_sec must be between 0 and 3600");
+  }
+  const series = await queryDashboardSeries(env.DB, { mac, ...range, maxGapSec });
+  return Response.json(series, { headers: { "Cache-Control": "no-store" } });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -176,6 +230,10 @@ export default {
     try {
       if (request.method === "GET" && url.pathname === "/health") {
         return Response.json({ status: "ok" });
+      }
+
+      if (request.method === "GET" && url.pathname === "/dashboard-api/v1/series") {
+        return await handleDashboardSeries(url, env);
       }
 
       if (url.pathname.startsWith("/v1/")) {
@@ -196,6 +254,9 @@ export default {
       if (request.method === "GET" && url.pathname === "/v1/summary") {
         return await handleGetSummary(url, env);
       }
+
+      const assets = (env as Env & { ASSETS?: { fetch(request: Request): Promise<Response> } }).ASSETS;
+      if (assets) return await assets.fetch(request);
 
       return Response.json({ error: "Not found" }, { status: 404 });
     } catch (error) {
