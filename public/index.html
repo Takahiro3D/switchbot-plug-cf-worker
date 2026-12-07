@@ -39,8 +39,8 @@
       <button id="previous" aria-label="前の期間">‹</button><span id="period-label"></span><button id="next" aria-label="次の期間">›</button>
     </section>
     <section class="card">
-      <div class="legend"><span class="key"><i class="swatch" style="background:#1685a0"></i><span id="primary-label">電力（W）</span></span><span class="key"><i class="swatch" style="background:#e6a23c"></i>欠測時間（下段の帯）</span></div>
-      <p style="margin:0 0 8px;color:#53636f;font-size:.88rem">棒は電力または電力量です。下段の帯は各時間枠の内訳で、オレンジが欠測、グレーが計測済みです。</p>
+      <div class="legend"><span class="key"><i class="swatch" style="background:#1685a0"></i><span id="primary-label">電力（W）</span></span><span class="key"><i class="swatch" style="background:#e6a23c"></i>欠測率（下段）</span></div>
+      <p style="margin:0 0 8px;color:#53636f;font-size:.88rem">棒は電力または電力量、下段の帯は各時間枠に占める欠測率です。オレンジが欠測、グレーが計測済みの割合です。</p>
       <div id="chart-wrap">
         <canvas id="chart" role="img" aria-label="電力と電力量のグラフ" aria-describedby="chart-tooltip"></canvas>
         <div id="chart-tooltip" role="tooltip"></div>
@@ -118,10 +118,11 @@
       });
       c.textAlign = 'left';
       const energy = buckets.reduce((sum, b) => sum + b.energy_wh, 0);
-      const covered = buckets.reduce((sum, b) => sum + b.covered_seconds, 0);
       const missing = buckets.reduce((sum, b) => sum + b.missing_seconds, 0);
+      const totalSeconds = buckets.reduce((sum, b) => sum + (b.end_ms - b.start_ms) / 1000, 0);
+      const missingRate = totalSeconds > 0 ? missing / totalSeconds * 100 : 0;
       const overload = buckets.reduce((sum, b) => sum + b.overload_count, 0);
-      document.querySelector('#summary').innerHTML = `<span>電力量 <strong>${energy.toFixed(2)} Wh</strong></span><span>計測済み <strong>${(covered / 3600).toFixed(2)} 時間</strong></span><span>欠測 <strong>${(missing / 3600).toFixed(2)} 時間</strong></span>${overload ? `<span>Overloadサンプル <strong>${overload}</strong></span>` : ''}`;
+      document.querySelector('#summary').innerHTML = `<span>電力量 <strong>${energy.toFixed(2)} Wh</strong></span><span>欠測率 <strong>${missingRate.toFixed(1)}%</strong></span>${overload ? `<span>Overloadサンプル <strong>${overload}</strong></span>` : ''}`;
     }
     function showBucketTooltip(event) {
       if (!chartState) return;
@@ -145,8 +146,11 @@
       const value = isDay
         ? bucket.avg_power_w === null ? '計測値なし' : `平均電力 ${bucket.avg_power_w.toFixed(2)} W`
         : `電力量 ${bucket.energy_wh.toFixed(4)} Wh`;
+      const bucketMinutes = (bucket.end_ms - bucket.start_ms) / 60_000;
       const missingMinutes = bucket.missing_seconds / 60;
-      tooltip.innerHTML = `<strong>${range}</strong>${value}<br>欠測 ${missingMinutes.toFixed(1)} 分`;
+      const missingRate = bucketMinutes > 0 ? missingMinutes / bucketMinutes * 100 : 0;
+      const durationText = minutes => minutes >= 60 ? `${(minutes / 60).toFixed(1)} 時間` : `${minutes.toFixed(1)} 分`;
+      tooltip.innerHTML = `<strong>${range}</strong>${value}<br>欠測率 ${missingRate.toFixed(1)}%（${durationText(missingMinutes)} / ${durationText(bucketMinutes)}）`;
       tooltip.style.display = 'block';
       const wrapWidth = document.querySelector('#chart-wrap').clientWidth;
       tooltip.style.left = `${Math.max(4, Math.min(wrapWidth - 195, x + 12))}px`;
@@ -158,7 +162,7 @@
       try {
         const response = await fetch(`/dashboard-api/v1/series?period=${period}&date=${encodeURIComponent(cursor)}&mac=${encodeURIComponent(mac)}`);
         const data = await response.json(); if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        draw(data); status.textContent = `MAC ${data.mac} · 欠測は下段の帯に表示 · OFF/Overloadでも保存電力値を集計`;
+        draw(data); status.textContent = `MAC ${data.mac} · 欠測率は下段の帯に表示 · OFF/Overloadでも保存電力値を集計`;
       } catch (error) { status.textContent = `データを取得できません: ${error.message}`; }
     }
     ['day', 'month', 'year'].forEach(id => document.querySelector(`#${id}`).addEventListener('click', () => {
