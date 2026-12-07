@@ -95,8 +95,18 @@
           c.fillStyle = '#e6a23c'; c.fillRect(x + bw - missingWidth, ribbonY, missingWidth, 8);
         }
       });
-      const ticks = period === 'day' ? [0, 24] : period === 'month' ? [1, Math.ceil(buckets.length / 2), buckets.length] : [1, 4, 7, 10, 12];
-      ticks.forEach(n => { const idx = Math.min(buckets.length - 1, n - 1); const x = left + idx * bw; const text = period === 'day' ? `${n}:00` : `${n}`; c.fillStyle = '#53636f'; c.fillText(text, Math.max(left, Math.min(w - 28, x)), h - 8); });
+      const ticks = period === 'day'
+        ? [0, 6, 12, 18, 24].map(hour => ({ position: hour / 24, text: `${hour}:00` }))
+        : period === 'month'
+          ? [1, Math.ceil(buckets.length / 2), buckets.length].map(day => ({ position: (day - 1) / buckets.length, text: `${day}日` }))
+          : [1, 4, 7, 10, 12].map(month => ({ position: (month - 1) / 12, text: `${month}月` }));
+      ticks.forEach(({ position, text }) => {
+        const x = left + plotW * position;
+        c.fillStyle = '#53636f';
+        c.textAlign = position === 0 ? 'left' : position === 1 ? 'right' : 'center';
+        c.fillText(text, x, h - 8);
+      });
+      c.textAlign = 'left';
       const energy = buckets.reduce((sum, b) => sum + b.energy_wh, 0);
       const covered = buckets.reduce((sum, b) => sum + b.covered_seconds, 0);
       const missing = buckets.reduce((sum, b) => sum + b.missing_seconds, 0);
