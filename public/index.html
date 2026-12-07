@@ -56,27 +56,38 @@
     let period = 'day';
     const tokyo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' });
     const parts = Object.fromEntries(tokyo.formatToParts(new Date()).map(p => [p.type, p.value]));
-    let cursor = `${parts.year}-${parts.month}-${parts.day}`;
+    let selectedDate = `${parts.year}-${parts.month}-${parts.day}`;
     const label = document.querySelector('#period-label');
+    const datePicker = document.querySelector('#date-picker');
     const status = document.querySelector('#status');
     const canvas = document.querySelector('#chart');
     const tooltip = document.querySelector('#chart-tooltip');
     let chartState = null;
+    let lastData = null;
+    function getCursor() {
+      return period === 'year' ? selectedDate.slice(0, 4) : period === 'month' ? selectedDate.slice(0, 7) : selectedDate;
+    }
+    function tokyoDateParts(ms) {
+      const p = tokyo.formatToParts(new Date(ms));
+      const v = Object.fromEntries(p.map(x => [x.type, x.value]));
+      return `${v.year}-${v.month}-${v.day}`;
+    }
     function move(delta) {
-      const [y, m = '01', d = '01'] = cursor.split('-').map(Number);
+      const [y, m, d] = selectedDate.split('-').map(Number);
       const date = new Date(Date.UTC(y, m - 1, d + (period === 'day' ? delta : 0), 12));
       if (period === 'month') date.setUTCMonth(date.getUTCMonth() + delta);
       if (period === 'year') date.setUTCFullYear(date.getUTCFullYear() + delta);
       const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
       const v = Object.fromEntries(p.map(x => [x.type, x.value]));
-      cursor = period === 'year' ? v.year : period === 'month' ? `${v.year}-${v.month}` : `${v.year}-${v.month}-${v.day}`;
+      selectedDate = `${v.year}-${v.month}-${v.day}`;
       load();
     }
     function periodLabel() {
-      const [y, m, d] = cursor.split('-');
+      const [y, m, d] = selectedDate.split('-');
       return period === 'year' ? `${y}年` : period === 'month' ? `${y}年${Number(m)}月` : `${y}年${Number(m)}月${Number(d)}日`;
     }
     function draw(data) {
+      lastData = data;
       const ratio = window.devicePixelRatio || 1, rect = canvas.getBoundingClientRect();
       canvas.width = rect.width * ratio; canvas.height = rect.height * ratio;
       const c = canvas.getContext('2d'); c.scale(ratio, ratio);
@@ -128,25 +139,34 @@
       const overload = buckets.reduce((sum, b) => sum + b.overload_count, 0);
       document.querySelector('#summary').innerHTML = `<span>電力量 <strong>${energy.toFixed(2)} Wh</strong></span><span>期間全体の欠測率 <strong>${missingRate.toFixed(1)}%</strong></span>${overload ? `<span>Overloadサンプル <strong>${overload}</strong></span>` : ''}`;
     }
-    function showBucketTooltip(event) {
-      if (!chartState) return;
+    function getBucketAt(event) {
+      if (!chartState) return null;
       const rect = canvas.getBoundingClientRect();
       const x = event.clientX - rect.left;
       const y = event.clientY - rect.top;
-      const { buckets, isDay, left, top, plotW, plotH, bucketWidth } = chartState;
-      if (x < left || x >= left + plotW || y < top || y > top + plotH + 18) {
+      const { buckets, left, top, plotW, plotH, bucketWidth } = chartState;
+      if (x < left || x >= left + plotW || y < top || y > top + plotH + 18) return null;
+      const bucket = buckets[Math.floor((x - left) / bucketWidth)];
+      return bucket ? { bucket, x, y } : null;
+    }
+    function showBucketTooltip(event) {
+      const hit = getBucketAt(event);
+      if (!hit) {
         tooltip.style.display = 'none';
+        canvas.style.cursor = 'default';
         return;
       }
-      const bucket = buckets[Math.floor((x - left) / bucketWidth)];
-      if (!bucket) return;
-      const formatPart = isDay
-        ? new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      const { bucket, x, y } = hit;
+      const { isDay } = chartState;
+      canvas.style.cursor = isDay ? 'default' : 'pointer';
+      const range = isDay
+        ? (() => {
+            const fmt = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+            return `${fmt.format(new Date(bucket.start_ms))}〜${fmt.format(new Date(bucket.end_ms))}`;
+          })()
         : period === 'month'
-          ? new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', day: 'numeric' })
-          : new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric' });
-      const unit = isDay ? '分' : period === 'month' ? '日' : '月';
-      const range = `${formatPart.format(new Date(bucket.start_ms))}〜${formatPart.format(new Date(bucket.end_ms))}${isDay ? '' : unit}`;
+          ? new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', day: 'numeric' }).format(new Date(bucket.start_ms))
+          : new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric' }).format(new Date(bucket.start_ms));
       const value = isDay
         ? bucket.avg_power_w === null ? '計測値なし' : `平均電力 ${bucket.avg_power_w.toFixed(2)} W`
         : `電力量 ${bucket.energy_wh.toFixed(4)} Wh`;
@@ -161,33 +181,40 @@
       tooltip.style.top = `${Math.max(4, y - 48)}px`;
     }
     async function load() {
-      label.textContent = periodLabel(); status.textContent = '読み込み中…';
+      label.textContent = periodLabel();
+      datePicker.value = selectedDate;
+      status.textContent = '読み込み中…';
       document.querySelectorAll('.toolbar button[id="day"], .toolbar button[id="month"], .toolbar button[id="year"]').forEach(b => b.setAttribute('aria-pressed', String(b.id === period)));
       try {
-        const response = await fetch(`/dashboard-api/v1/series?period=${period}&date=${encodeURIComponent(cursor)}&mac=${encodeURIComponent(mac)}`);
+        const response = await fetch(`/dashboard-api/v1/series?period=${period}&date=${encodeURIComponent(getCursor())}&mac=${encodeURIComponent(mac)}`);
         const data = await response.json(); if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         draw(data); status.textContent = `MAC ${data.mac} · 欠測率は下段の帯に表示 · OFF/Overloadでも保存電力値を集計`;
       } catch (error) { status.textContent = `データを取得できません: ${error.message}`; }
     }
     ['day', 'month', 'year'].forEach(id => document.querySelector(`#${id}`).addEventListener('click', () => {
-      const [y, m = '01', d = '01'] = cursor.split('-');
       period = id;
-      cursor = id === 'year' ? y : id === 'month' ? `${y}-${m}` : `${y}-${m}-${d}`;
       load();
     }));
-    document.querySelector('#date-picker').addEventListener('change', event => {
+    datePicker.addEventListener('change', event => {
       const selected = event.target.value;
       if (!selected) return;
-      const [y, m, d] = selected.split('-');
-      cursor = period === 'year' ? y : period === 'month' ? `${y}-${m}` : selected;
+      selectedDate = selected;
       load();
     });
     document.querySelector('#previous').addEventListener('click', () => move(-1));
     document.querySelector('#next').addEventListener('click', () => move(1));
     canvas.addEventListener('pointermove', showBucketTooltip);
     canvas.addEventListener('pointerdown', showBucketTooltip);
-    canvas.addEventListener('pointerleave', () => { tooltip.style.display = 'none'; });
-    window.addEventListener('resize', () => load()); load();
+    canvas.addEventListener('click', event => {
+      if (period === 'day') return;
+      const hit = getBucketAt(event);
+      if (!hit) return;
+      selectedDate = tokyoDateParts(hit.bucket.start_ms);
+      period = period === 'year' ? 'month' : 'day';
+      load();
+    });
+    canvas.addEventListener('pointerleave', () => { tooltip.style.display = 'none'; canvas.style.cursor = 'default'; });
+    window.addEventListener('resize', () => { if (lastData) draw(lastData); }); load();
   </script>
 </body>
 </html>
