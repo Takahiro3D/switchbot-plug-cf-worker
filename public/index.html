@@ -36,7 +36,8 @@
       <button id="previous" aria-label="前の期間">‹</button><span id="period-label"></span><button id="next" aria-label="次の期間">›</button>
     </section>
     <section class="card">
-      <div class="legend"><span class="key"><i class="swatch" style="background:#1685a0"></i><span id="primary-label">電力（W）</span></span><span class="key"><i class="swatch" style="background:#e6a23c"></i>欠測</span></div>
+      <div class="legend"><span class="key"><i class="swatch" style="background:#1685a0"></i><span id="primary-label">電力（W）</span></span><span class="key"><i class="swatch" style="background:#e6a23c"></i>欠測時間（下段の帯）</span></div>
+      <p style="margin:0 0 8px;color:#53636f;font-size:.88rem">棒は電力または電力量です。下段の帯は各時間枠の内訳で、オレンジが欠測、グレーが計測済みです。</p>
       <canvas id="chart" role="img" aria-label="電力と電力量のグラフ"></canvas>
       <div id="summary" class="summary"></div>
       <p id="status" role="status">読み込み中…</p>
@@ -69,7 +70,7 @@
       const ratio = window.devicePixelRatio || 1, rect = canvas.getBoundingClientRect();
       canvas.width = rect.width * ratio; canvas.height = rect.height * ratio;
       const c = canvas.getContext('2d'); c.scale(ratio, ratio);
-      const w = rect.width, h = rect.height, left = 48, right = 12, top = 12, bottom = 34;
+      const w = rect.width, h = rect.height, left = 48, right = 12, top = 12, bottom = 54;
       const plotW = w - left - right, plotH = h - top - bottom, buckets = data.buckets;
       const isDay = period === 'day';
       document.querySelector('#primary-label').textContent = isDay ? '電力（W）' : '電力量（Wh）';
@@ -80,11 +81,18 @@
       const bw = plotW / buckets.length;
       buckets.forEach((b, i) => {
         const x = left + i * bw;
-        if (b.missing_seconds > 0) { c.fillStyle = '#f5d9a8'; c.fillRect(x, top, Math.max(1, bw), plotH); }
         if (isDay) {
           if (vals[i] !== null) { const barH = Math.max(1, vals[i] / max * plotH); c.fillStyle = '#1685a0'; c.fillRect(x + bw * .15, top + plotH - barH, Math.max(1, bw * .7), barH); }
         } else {
           const barH = b.energy_wh / max * plotH; c.fillStyle = '#1685a0'; c.fillRect(x + bw * .18, top + plotH - barH, Math.max(1, bw * .64), barH);
+        }
+        const duration = b.end_ms - b.start_ms;
+        const missingRatio = duration > 0 ? Math.max(0, Math.min(1, b.missing_seconds * 1000 / duration)) : 0;
+        const ribbonY = top + plotH + 10;
+        c.fillStyle = '#dce3e8'; c.fillRect(x, ribbonY, Math.max(1, bw), 8);
+        if (missingRatio > 0) {
+          const missingWidth = Math.max(1, bw * missingRatio);
+          c.fillStyle = '#e6a23c'; c.fillRect(x + bw - missingWidth, ribbonY, missingWidth, 8);
         }
       });
       const ticks = period === 'day' ? [0, 24] : period === 'month' ? [1, Math.ceil(buckets.length / 2), buckets.length] : [1, 4, 7, 10, 12];
@@ -101,7 +109,7 @@
       try {
         const response = await fetch(`/dashboard-api/v1/series?period=${period}&date=${encodeURIComponent(cursor)}&mac=${encodeURIComponent(mac)}`);
         const data = await response.json(); if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        draw(data); status.textContent = `MAC ${data.mac} · 欠測はオレンジ色で表示 · OFF/Overloadでも保存電力値を集計`;
+        draw(data); status.textContent = `MAC ${data.mac} · 欠測は下段の帯に表示 · OFF/Overloadでも保存電力値を集計`;
       } catch (error) { status.textContent = `データを取得できません: ${error.message}`; }
     }
     ['day', 'month', 'year'].forEach(id => document.querySelector(`#${id}`).addEventListener('click', () => {
