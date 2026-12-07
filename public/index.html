@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Plug Mini 電力ダッシュボード</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #17212b; background: #f2f5f7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 20px; }
+    h1 { font-size: 1.5rem; margin: 0 0 20px; }
+    .toolbar, .card { background: white; border: 1px solid #dce3e8; border-radius: 12px; padding: 16px; }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .toolbar input { font: inherit; border: 1px solid #c7d1d9; border-radius: 7px; padding: 7px; }
+    button, select { font: inherit; border: 1px solid #c7d1d9; background: white; border-radius: 7px; padding: 7px 11px; }
+    button { cursor: pointer; }
+    button[aria-pressed="true"] { background: #166b83; color: white; border-color: #166b83; }
+    #period-label { min-width: 150px; text-align: center; font-weight: 650; }
+    .card { margin-top: 16px; }
+    .legend { color: #53636f; font-size: .9rem; display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 8px; }
+    .key { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+    #chart-wrap { position: relative; }
+    canvas { width: 100%; height: 340px; display: block; }
+    #chart-tooltip { position: absolute; z-index: 1; display: none; pointer-events: none; min-width: 185px; padding: 8px 10px; border-radius: 7px; background: #17212b; color: white; box-shadow: 0 2px 8px #17212b44; font-size: .84rem; }
+    #chart-tooltip strong { display: block; margin-bottom: 2px; }
+    #status { color: #53636f; min-height: 1.5em; margin: 12px 2px 0; }
+    .summary { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 10px; color: #364651; }
+    .summary strong { color: #17212b; }
+    @media (max-width: 600px) { main { padding: 18px 12px; } canvas { height: 280px; } #period-label { min-width: 120px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Plug Mini 電力ダッシュボード</h1>
+    <section class="toolbar" aria-label="表示期間">
+      <button id="day" aria-pressed="true">日</button><button id="month" aria-pressed="false">月</button><button id="year" aria-pressed="false">年</button>
+      <button id="previous" aria-label="前の期間">‹</button><span id="period-label"></span><button id="next" aria-label="次の期間">›</button>
+      <input id="date-picker" type="date" aria-label="表示日を選択">
+    </section>
+    <section class="card">
+      <div class="legend"><span class="key"><i class="swatch" style="background:#1685a0"></i><span id="primary-label">電力（W）</span></span><span class="key"><i class="swatch" style="background:#e6a23c"></i>欠測率（下段）</span></div>
+      <p style="margin:0 0 8px;color:#53636f;font-size:.88rem">棒は電力または電力量、下段の帯は各時間枠に占める欠測率です。オレンジが欠測、グレーが計測済みの割合です。</p>
+      <div id="chart-wrap">
+        <canvas id="chart" role="img" aria-label="電力と電力量のグラフ" aria-describedby="chart-tooltip"></canvas>
+        <div id="chart-tooltip" role="tooltip"></div>
+      </div>
+      <div id="summary" class="summary"></div>
+      <p id="status" role="status">読み込み中…</p>
+    </section>
+  </main>
+  <script>
+    const mac = new URLSearchParams(location.search).get('mac') || '0C:4E:A0:36:08:46';
+    let period = 'day';
+    const tokyo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' });
+    const parts = Object.fromEntries(tokyo.formatToParts(new Date()).map(p => [p.type, p.value]));
+    let selectedDate = `${parts.year}-${parts.month}-${parts.day}`;
+    const label = document.querySelector('#period-label');
+    const datePicker = document.querySelector('#date-picker');
+    const status = document.querySelector('#status');
+    const canvas = document.querySelector('#chart');
+    const tooltip = document.querySelector('#chart-tooltip');
+    let chartState = null;
+    let lastData = null;
+    function getCursor() {
+      return period === 'year' ? selectedDate.slice(0, 4) : period === 'month' ? selectedDate.slice(0, 7) : selectedDate;
+    }
+    function tokyoDateParts(ms) {
+      const p = tokyo.formatToParts(new Date(ms));
+      const v = Object.fromEntries(p.map(x => [x.type, x.value]));
+      return `${v.year}-${v.month}-${v.day}`;
+    }
+    function move(delta) {
+      const [y, m, d] = selectedDate.split('-').map(Number);
+      const date = new Date(Date.UTC(y, m - 1, d + (period === 'day' ? delta : 0), 12));
+      if (period === 'month') date.setUTCMonth(date.getUTCMonth() + delta);
+      if (period === 'year') date.setUTCFullYear(date.getUTCFullYear() + delta);
+      const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+      const v = Object.fromEntries(p.map(x => [x.type, x.value]));
+      selectedDate = `${v.year}-${v.month}-${v.day}`;
+      load();
+    }
+    function periodLabel() {
+      const [y, m, d] = selectedDate.split('-');
+      return period === 'year' ? `${y}年` : period === 'month' ? `${y}年${Number(m)}月` : `${y}年${Number(m)}月${Number(d)}日`;
+    }
+    function draw(data) {
+      lastData = data;
+      const ratio = window.devicePixelRatio || 1, rect = canvas.getBoundingClientRect();
+      canvas.width = rect.width * ratio; canvas.height = rect.height * ratio;
+      const c = canvas.getContext('2d'); c.scale(ratio, ratio);
+      const w = rect.width, h = rect.height, left = 48, right = 30, top = 12, bottom = 54;
+      const plotW = w - left - right, plotH = h - top - bottom, buckets = data.buckets;
+      const isDay = period === 'day';
+      chartState = { buckets, isDay, left, top, plotW, plotH, bucketWidth: plotW / buckets.length };
+      tooltip.style.display = 'none';
+      document.querySelector('#primary-label').textContent = isDay ? '電力（W）' : '電力量（Wh）';
+      const vals = buckets.map(b => isDay ? b.avg_power_w : b.energy_wh);
+      const max = Math.max(1, ...vals.filter(v => v !== null));
+      c.clearRect(0, 0, w, h); c.font = '12px system-ui'; c.fillStyle = '#53636f'; c.strokeStyle = '#e6ecef'; c.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) { const y = top + plotH * i / 4; c.beginPath(); c.moveTo(left, y); c.lineTo(w - right, y); c.stroke(); c.fillText((max * (1 - i / 4)).toFixed(max < 10 ? 1 : 0), 2, y + 4); }
+      const bw = chartState.bucketWidth;
+      buckets.forEach((b, i) => {
+        const x = left + i * bw;
+        if (isDay) {
+          if (vals[i] !== null) { const barH = Math.max(1, vals[i] / max * plotH); c.fillStyle = '#1685a0'; c.fillRect(x + bw * .15, top + plotH - barH, Math.max(1, bw * .7), barH); }
+        } else {
+          const barH = b.energy_wh / max * plotH; c.fillStyle = '#1685a0'; c.fillRect(x + bw * .18, top + plotH - barH, Math.max(1, bw * .64), barH);
+        }
+      });
+      c.strokeStyle = '#e6a23c'; c.lineWidth = 2; c.beginPath();
+      buckets.forEach((b, i) => {
+        const duration = b.end_ms - b.start_ms;
+        const rate = duration > 0 ? Math.max(0, Math.min(100, b.missing_seconds * 100000 / duration)) : 0;
+        const x = left + (i + .5) * bw;
+        const y = top + plotH - rate / 100 * plotH;
+        if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+      });
+      c.stroke();
+      c.fillStyle = '#e6a23c'; c.textAlign = 'right'; c.fillText('100%', w - 2, top + 4); c.fillText('0%', w - 2, top + plotH);
+      const ticks = period === 'day'
+        ? [0, 6, 12, 18, 24].map(hour => ({ position: hour / 24, text: `${hour}:00` }))
+        : period === 'month'
+          ? [1, Math.ceil(buckets.length / 2), buckets.length].map(day => ({ position: (day - 1) / buckets.length, text: `${day}日` }))
+          : [1, 4, 7, 10, 12].map(month => ({ position: (month - 1) / 12, text: `${month}月` }));
+      ticks.forEach(({ position, text }) => {
+        const x = left + plotW * position;
+        c.fillStyle = '#53636f';
+        c.textAlign = position === 0 ? 'left' : position === 1 ? 'right' : 'center';
+        c.fillText(text, x, h - 8);
+      });
+      c.textAlign = 'left';
+      const energy = buckets.reduce((sum, b) => sum + b.energy_wh, 0);
+      const missing = buckets.reduce((sum, b) => sum + b.missing_seconds, 0);
+      const totalSeconds = buckets.reduce((sum, b) => sum + (b.end_ms - b.start_ms) / 1000, 0);
+      const missingRate = totalSeconds > 0 ? missing / totalSeconds * 100 : 0;
+      const overload = buckets.reduce((sum, b) => sum + b.overload_count, 0);
+      document.querySelector('#summary').innerHTML = `<span>電力量 <strong>${energy.toFixed(2)} Wh</strong></span><span>期間全体の欠測率 <strong>${missingRate.toFixed(1)}%</strong></span>${overload ? `<span>Overloadサンプル <strong>${overload}</strong></span>` : ''}`;
+    }
+    function getBucketAt(event) {
+      if (!chartState) return null;
+      const rect = canvas.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const { buckets, left, top, plotW, plotH, bucketWidth } = chartState;
+      if (x < left || x >= left + plotW || y < top || y > top + plotH + 18) return null;
+      const bucket = buckets[Math.floor((x - left) / bucketWidth)];
+      return bucket ? { bucket, x, y } : null;
+    }
+    function showBucketTooltip(event) {
+      const hit = getBucketAt(event);
+      if (!hit) {
+        tooltip.style.display = 'none';
+        canvas.style.cursor = 'default';
+        return;
+      }
+      const { bucket, x, y } = hit;
+      const { isDay } = chartState;
+      canvas.style.cursor = isDay ? 'default' : 'pointer';
+      const range = isDay
+        ? (() => {
+            const fmt = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+            return `${fmt.format(new Date(bucket.start_ms))}〜${fmt.format(new Date(bucket.end_ms))}`;
+          })()
+        : period === 'month'
+          ? new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', day: 'numeric' }).format(new Date(bucket.start_ms))
+          : new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric' }).format(new Date(bucket.start_ms));
+      const value = isDay
+        ? bucket.avg_power_w === null ? '計測値なし' : `平均電力 ${bucket.avg_power_w.toFixed(2)} W`
+        : `電力量 ${bucket.energy_wh.toFixed(4)} Wh`;
+      const bucketMinutes = (bucket.end_ms - bucket.start_ms) / 60_000;
+      const missingMinutes = bucket.missing_seconds / 60;
+      const missingRate = bucketMinutes > 0 ? missingMinutes / bucketMinutes * 100 : 0;
+      const durationText = minutes => minutes >= 60 ? `${(minutes / 60).toFixed(1)} 時間` : `${minutes.toFixed(1)} 分`;
+      tooltip.innerHTML = `<strong>${range}</strong>${value}<br>欠測率 ${missingRate.toFixed(1)}%（${durationText(missingMinutes)} / ${durationText(bucketMinutes)}）`;
+      tooltip.style.display = 'block';
+      const wrapWidth = document.querySelector('#chart-wrap').clientWidth;
+      tooltip.style.left = `${Math.max(4, Math.min(wrapWidth - 195, x + 12))}px`;
+      tooltip.style.top = `${Math.max(4, y - 48)}px`;
+    }
+    async function load() {
+      label.textContent = periodLabel();
+      datePicker.value = selectedDate;
+      status.textContent = '読み込み中…';
+      document.querySelectorAll('.toolbar button[id="day"], .toolbar button[id="month"], .toolbar button[id="year"]').forEach(b => b.setAttribute('aria-pressed', String(b.id === period)));
+      try {
+        const response = await fetch(`/dashboard-api/v1/series?period=${period}&date=${encodeURIComponent(getCursor())}&mac=${encodeURIComponent(mac)}`);
+        const data = await response.json(); if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        draw(data); status.textContent = `MAC ${data.mac} · 欠測率は下段の帯に表示 · OFF/Overloadでも保存電力値を集計`;
+      } catch (error) { status.textContent = `データを取得できません: ${error.message}`; }
+    }
+    ['day', 'month', 'year'].forEach(id => document.querySelector(`#${id}`).addEventListener('click', () => {
+      period = id;
+      load();
+    }));
+    datePicker.addEventListener('change', event => {
+      const selected = event.target.value;
+      if (!selected) return;
+      selectedDate = selected;
+      load();
+    });
+    document.querySelector('#previous').addEventListener('click', () => move(-1));
+    document.querySelector('#next').addEventListener('click', () => move(1));
+    canvas.addEventListener('pointermove', showBucketTooltip);
+    canvas.addEventListener('pointerdown', showBucketTooltip);
+    canvas.addEventListener('click', event => {
+      if (period === 'day') return;
+      const hit = getBucketAt(event);
+      if (!hit) return;
+      selectedDate = tokyoDateParts(hit.bucket.start_ms);
+      period = period === 'year' ? 'month' : 'day';
+      load();
+    });
+    canvas.addEventListener('pointerleave', () => { tooltip.style.display = 'none'; canvas.style.cursor = 'default'; });
+    window.addEventListener('resize', () => { if (lastData) draw(lastData); }); load();
+  </script>
+</body>
+</html>

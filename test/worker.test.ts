@@ -155,6 +155,63 @@ describe("SwitchBot Plug Mini Worker", () => {
     expect(data.devices[0]?.energy_wh).toBeCloseTo(0.0417, 4);
   });
 
+  it("serves dashboard buckets without exposing the Bearer API and clips Tokyo day boundaries", async () => {
+    const start = Date.UTC(2024, 0, 1, 15); // 2024-01-02 00:00 Asia/Tokyo
+    await SELF.fetch("http://localhost/v1/readings/batch", {
+      method: "POST", headers: AUTH_HEADER,
+      body: JSON.stringify({ readings: [
+        { mac: "0C:4E:A0:36:08:46", ts_ms: start - 30_000, sequence: 1, is_on: true, power_w: 10, wifi_rssi: 80 },
+        { mac: "0C:4E:A0:36:08:46", ts_ms: start + 30_000, sequence: 2, is_on: false, power_w: 20, overload: true, wifi_rssi: 80 },
+        { mac: "0C:4E:A0:36:08:46", ts_ms: start + 90_000, sequence: 3, is_on: true, power_w: 30, wifi_rssi: 80 },
+        { mac: "AA:BB:CC:DD:EE:FF", ts_ms: start + 30_000, sequence: 2, is_on: true, power_w: 500, wifi_rssi: 80 },
+      ] }),
+    });
+
+    const res = await SELF.fetch("http://localhost/dashboard-api/v1/series?period=day&date=2024-01-02&mac=0c-4e-a0-36-08-46");
+    expect(res.status).toBe(200);
+    const data = await res.json() as {
+      timezone: string; from_ms: number; to_ms: number; buckets: Array<{
+        start_ms: number; energy_wh: number; covered_seconds: number; missing_seconds: number;
+        reading_count: number; on_reading_count: number; overload_count: number;
+      }>;
+    };
+    expect(data.timezone).toBe("Asia/Tokyo");
+    expect(data.from_ms).toBe(start);
+    expect(data.to_ms).toBe(start + 86_400_000);
+    expect(data.buckets).toHaveLength(96);
+    expect(data.buckets[0]?.energy_wh).toBeCloseTo(0.4167, 4);
+    expect(data.buckets[0]?.covered_seconds).toBe(90);
+    expect(data.buckets[0]?.missing_seconds).toBe(810);
+    expect(data.buckets[0]?.reading_count).toBe(2);
+    expect(data.buckets[0]?.on_reading_count).toBe(1);
+    expect(data.buckets[0]?.overload_count).toBe(1);
+    expect(data.buckets[1]?.reading_count).toBe(0);
+  });
+
+  it("aggregates calendar months and years into daily and monthly buckets", async () => {
+    const readings = [
+      { mac: "0C:4E:A0:36:08:46", ts_ms: Date.UTC(2024, 0, 31, 15), sequence: 1, is_on: true, power_w: 10, wifi_rssi: 80 },
+      { mac: "0C:4E:A0:36:08:46", ts_ms: Date.UTC(2024, 1, 1, 15), sequence: 2, is_on: true, power_w: 20, wifi_rssi: 80 },
+      { mac: "0C:4E:A0:36:08:46", ts_ms: Date.UTC(2024, 11, 1, 15), sequence: 3, is_on: true, power_w: 30, wifi_rssi: 80 },
+    ];
+    await SELF.fetch("http://localhost/v1/readings/batch", { method: "POST", headers: AUTH_HEADER, body: JSON.stringify({ readings }) });
+    const month = await SELF.fetch("http://localhost/dashboard-api/v1/series?period=month&date=2024-02");
+    const monthData = await month.json() as { buckets: Array<{ start_ms: number; reading_count: number }> };
+    expect(monthData.buckets).toHaveLength(29);
+    expect(monthData.buckets[0]?.start_ms).toBe(Date.UTC(2024, 0, 31, 15));
+    expect(monthData.buckets[0]?.reading_count).toBe(1);
+    const year = await SELF.fetch("http://localhost/dashboard-api/v1/series?period=year&date=2024");
+    const yearData = await year.json() as { buckets: Array<{ start_ms: number; reading_count: number }> };
+    expect(yearData.buckets).toHaveLength(12);
+    expect(yearData.buckets[1]?.start_ms).toBe(Date.UTC(2024, 0, 31, 15));
+    expect(yearData.buckets[11]?.reading_count).toBe(1);
+  });
+
+  it("validates dashboard input without requiring API_TOKEN", async () => {
+    const res = await SELF.fetch("http://localhost/dashboard-api/v1/series?period=week&date=2024-01-01");
+    expect(res.status).toBe(400);
+  });
+
   it("returns 400 on validation errors", async () => {
     const badMacRes = await SELF.fetch("http://localhost/v1/readings/batch", {
       method: "POST",

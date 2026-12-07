@@ -10,8 +10,34 @@ Cloudflare Workers + D1 backend for storing and querying SwitchBot Plug Mini BLE
 - `POST /v1/readings/batch` — Ingest up to 200 raw readings per request (`INSERT OR IGNORE` idempotent)
 - `GET /v1/readings` — Query stored readings (`mac`, `from`, `to`, `limit`, `order`)
 - `GET /v1/summary` — Per-device energy (`energy_wh`) and power summary via trapezoidal integration (`mac`, `from`, `to`, `max_gap_sec`)
+- `GET /dashboard-api/v1/series` — Dashboard-ready, D1-bucketed daily/monthly/yearly series. This endpoint is public in the validation Worker; protect it with Cloudflare Access in production.
 
 All `/v1/*` endpoints require `Authorization: Bearer <API_TOKEN>`.
+The dashboard and its `/dashboard-api/*` endpoint do not use `API_TOKEN`; in production, put Cloudflare Access in front of both paths. The browser never receives the API token.
+
+## Dashboard
+
+The Worker serves `public/index.html` through Workers Static Assets. Open `/` to see
+the dashboard. The default device is `0C:4E:A0:36:08:46`; another MAC can be
+selected by adding `?mac=<MAC>` to the page URL. The public series endpoint also
+accepts `mac`, `period=day|month|year`, and `date` (`YYYY-MM-DD`, `YYYY-MM`, or
+`YYYY`). Dates are interpreted in `Asia/Tokyo`; returned timestamps remain UTC.
+
+Daily views contain 15-minute buckets; monthly views contain daily buckets; yearly
+views contain monthly buckets. D1 returns only bucket aggregates. Each bucket
+reports covered and missing seconds. A power sample is held until the next sample;
+intervals longer than 120 seconds are reported as missing and excluded from energy.
+The first interval can use the last sample before the selected period so energy at
+the period boundary is included. OFF and Overload flags are shown as sample counts;
+stored `power_w` is integrated without correction.
+
+The current Python BLE scanner defaults to suppressing consecutive advertisements
+with the same Sequence No (`--all` disables that behavior). Since the device
+increments Sequence No on status updates, this is change driven telemetry rather
+than a periodic heartbeat. The dashboard therefore marks long intervals as missing
+instead of assuming the last value persisted. Reliable sampling during unchanged
+states requires the client/server follow-up tracked in
+[issue #6](https://github.com/Takahiro3D/switchbot-plug-cf-worker/issues/6).
 
 ## API usage
 

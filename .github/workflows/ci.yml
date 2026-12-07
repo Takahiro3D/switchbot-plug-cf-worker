@@ -111,6 +111,7 @@ jobs:
               "## Worker preview",
               "",
               `URL: ${process.env.PREVIEW_URL}`,
+              `Dashboard with synthetic plot: ${process.env.PREVIEW_URL}/?mac=02%3A00%3A00%3A00%3A00%3A02`,
               `Smoke test: **${process.env.SMOKE_RESULT}**`,
             ].join("\n");
             const comments = await github.paginate(github.rest.issues.listComments, {

@@ -78,3 +78,27 @@ export interface DeviceSummary {
   min_power_w: number;
   max_power_w: number;
 }
+
+export interface DashboardBucket {
+  start_ms: number;
+  end_ms: number;
+  energy_wh: number;
+  avg_power_w: number | null;
+  min_power_w: number | null;
+  max_power_w: number | null;
+  covered_seconds: number;
+  missing_seconds: number;
+  reading_count: number;
+  on_reading_count: number;
+  overload_count: number;
+}
+
+export interface DashboardSeries {
+  mac: string;
+  period: "day" | "month" | "year";
+  timezone: "Asia/Tokyo";
+  from_ms: number;
+  to_ms: number;
+  max_gap_sec: number;
+  buckets: DashboardBucket[];
+}

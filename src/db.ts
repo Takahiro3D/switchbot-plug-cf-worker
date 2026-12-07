@@ -1,4 +1,4 @@
-import type { DeviceSummary, ReadingInput, ReadingResponse, ReadingRow } from "./types";
+import type { DashboardBucket, DashboardSeries, DeviceSummary, ReadingInput, ReadingResponse, ReadingRow } from "./types";
 import { ValidationError } from "./validation";
 
 export const MAX_SUMMARY_ROWS = 50_000;
@@ -16,6 +16,27 @@ export interface SummaryQueryParams {
   fromMs: number;
   toMs: number;
   maxGapSec: number;
+}
+
+export interface DashboardQueryParams {
+  mac: string;
+  period: "day" | "month" | "year";
+  fromMs: number;
+  toMs: number;
+  bucketMs: number;
+  maxGapSec: number;
+}
+
+interface DashboardSqlRow {
+  bucket_start_ms: number;
+  bucket_end_ms: number;
+  energy_wh: number | null;
+  covered_seconds: number | null;
+  reading_count: number | null;
+  on_reading_count: number | null;
+  overload_count: number | null;
+  min_power_w: number | null;
+  max_power_w: number | null;
 }
 
 interface SummaryRow {
@@ -255,4 +276,105 @@ export async function summarizeReadings(
     summaries.push(summarizeDeviceRows(deviceRows, params.maxGapSec));
   }
   return summaries;
+}
+
+/** Aggregate clipped constant-power intervals into bounded dashboard buckets in D1. */
+export async function queryDashboardSeries(
+  db: D1Database,
+  params: DashboardQueryParams,
+): Promise<DashboardSeries> {
+  const bucketCount = params.period === "year" ? 12 : Math.ceil((params.toMs - params.fromMs) / params.bucketMs);
+  const sql = `
+    WITH RECURSIVE buckets(i, start_ms, end_ms) AS (
+      SELECT 0, ?, CASE WHEN ? = 'year'
+        THEN (strftime('%s', date(? / 1000 + 32400, 'unixepoch', 'start of month', '+1 month')) * 1000) - 32400000
+        ELSE MIN(? + ?, ?) END
+      UNION ALL
+      SELECT i + 1, end_ms, CASE WHEN ? = 'year'
+        THEN (strftime('%s', date(end_ms / 1000 + 32400, 'unixepoch', 'start of month', '+1 month')) * 1000) - 32400000
+        ELSE MIN(end_ms + ?, ?) END
+      FROM buckets WHERE i + 1 < ?
+    ),
+    selected AS (
+      SELECT mac, ts_ms, power_w, is_on, overload
+      FROM plug_readings WHERE mac = ? AND ts_ms = (
+        SELECT MAX(ts_ms) FROM plug_readings WHERE mac = ? AND ts_ms < ?
+      )
+      UNION ALL
+      SELECT mac, ts_ms, power_w, is_on, overload
+      FROM plug_readings WHERE mac = ? AND ts_ms >= ? AND ts_ms < ?
+    ),
+    segments AS (
+      SELECT ts_ms AS start_ms,
+        LEAD(ts_ms) OVER (ORDER BY ts_ms) AS next_ms,
+        power_w, is_on, overload
+      FROM selected
+    ),
+    energy AS (
+      SELECT b.i,
+        SUM(CASE WHEN s.next_ms IS NOT NULL
+          AND (s.next_ms - s.start_ms) <= ? * 1000
+          THEN MAX(0, MIN(s.next_ms, b.end_ms) - MAX(s.start_ms, b.start_ms))
+          ELSE 0 END) / 1000.0 AS covered_seconds,
+        SUM(CASE WHEN s.next_ms IS NOT NULL
+          AND (s.next_ms - s.start_ms) <= ? * 1000
+          THEN s.power_w * MAX(0, MIN(s.next_ms, b.end_ms) - MAX(s.start_ms, b.start_ms))
+          ELSE 0 END) / 3600000.0 AS energy_wh
+      FROM buckets b LEFT JOIN segments s
+        ON s.start_ms < b.end_ms AND COALESCE(s.next_ms, s.start_ms) > b.start_ms
+      GROUP BY b.i
+    ),
+    samples AS (
+      SELECT b.i AS i,
+        COUNT(*) AS reading_count,
+        SUM(is_on) AS on_reading_count,
+        SUM(overload) AS overload_count,
+        MIN(power_w) AS min_power_w,
+        MAX(power_w) AS max_power_w,
+        SUM(power_w) AS power_sum
+      FROM buckets b JOIN selected ON ts_ms >= b.start_ms AND ts_ms < b.end_ms GROUP BY b.i
+    )
+    SELECT b.start_ms AS bucket_start_ms, b.end_ms AS bucket_end_ms,
+      e.energy_wh, e.covered_seconds,
+      COALESCE(s.reading_count, 0) AS reading_count,
+      COALESCE(s.on_reading_count, 0) AS on_reading_count,
+      COALESCE(s.overload_count, 0) AS overload_count,
+      s.min_power_w, s.max_power_w
+    FROM buckets b JOIN energy e ON e.i = b.i
+    LEFT JOIN samples s ON s.i = b.i ORDER BY b.i
+  `;
+  const { results } = await db.prepare(sql).bind(
+    params.fromMs, params.period, params.fromMs, params.fromMs, params.bucketMs, params.toMs,
+    params.period, params.bucketMs, params.toMs, bucketCount,
+    params.mac, params.mac, params.fromMs,
+    params.mac, params.fromMs, params.toMs,
+    params.maxGapSec, params.maxGapSec,
+  ).all<DashboardSqlRow>();
+
+  const buckets: DashboardBucket[] = results.map((row) => {
+    const durationSec = (row.bucket_end_ms - row.bucket_start_ms) / 1000;
+    const covered = Math.min(durationSec, row.covered_seconds ?? 0);
+    return {
+      start_ms: row.bucket_start_ms,
+      end_ms: row.bucket_end_ms,
+      energy_wh: Math.round((row.energy_wh ?? 0) * 10000) / 10000,
+      avg_power_w: covered > 0 ? Math.round(((row.energy_wh ?? 0) * 3600 / covered) * 100) / 100 : null,
+      min_power_w: row.min_power_w,
+      max_power_w: row.max_power_w,
+      covered_seconds: Math.round(covered * 1000) / 1000,
+      missing_seconds: Math.round((durationSec - covered) * 1000) / 1000,
+      reading_count: row.reading_count ?? 0,
+      on_reading_count: row.on_reading_count ?? 0,
+      overload_count: row.overload_count ?? 0,
+    };
+  });
+  return {
+    mac: params.mac,
+    period: params.period,
+    timezone: "Asia/Tokyo",
+    from_ms: params.fromMs,
+    to_ms: params.toMs,
+    max_gap_sec: params.maxGapSec,
+    buckets,
+  };
 }
