@@ -21,7 +21,10 @@
     .legend { color: #53636f; font-size: .9rem; display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 8px; }
     .key { display: inline-flex; align-items: center; gap: 6px; }
     .swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+    #chart-wrap { position: relative; }
     canvas { width: 100%; height: 340px; display: block; }
+    #chart-tooltip { position: absolute; z-index: 1; display: none; pointer-events: none; min-width: 185px; padding: 8px 10px; border-radius: 7px; background: #17212b; color: white; box-shadow: 0 2px 8px #17212b44; font-size: .84rem; }
+    #chart-tooltip strong { display: block; margin-bottom: 2px; }
     #status { color: #53636f; min-height: 1.5em; margin: 12px 2px 0; }
     .summary { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 10px; color: #364651; }
     .summary strong { color: #17212b; }
@@ -38,7 +41,10 @@
     <section class="card">
       <div class="legend"><span class="key"><i class="swatch" style="background:#1685a0"></i><span id="primary-label">電力（W）</span></span><span class="key"><i class="swatch" style="background:#e6a23c"></i>欠測時間（下段の帯）</span></div>
       <p style="margin:0 0 8px;color:#53636f;font-size:.88rem">棒は電力または電力量です。下段の帯は各時間枠の内訳で、オレンジが欠測、グレーが計測済みです。</p>
-      <canvas id="chart" role="img" aria-label="電力と電力量のグラフ"></canvas>
+      <div id="chart-wrap">
+        <canvas id="chart" role="img" aria-label="電力と電力量のグラフ" aria-describedby="chart-tooltip"></canvas>
+        <div id="chart-tooltip" role="tooltip"></div>
+      </div>
       <div id="summary" class="summary"></div>
       <p id="status" role="status">読み込み中…</p>
     </section>
@@ -52,6 +58,8 @@
     const label = document.querySelector('#period-label');
     const status = document.querySelector('#status');
     const canvas = document.querySelector('#chart');
+    const tooltip = document.querySelector('#chart-tooltip');
+    let chartState = null;
     function move(delta) {
       const [y, m = '01', d = '01'] = cursor.split('-').map(Number);
       const date = new Date(Date.UTC(y, m - 1, d + (period === 'day' ? delta : 0), 12));
@@ -73,12 +81,14 @@
       const w = rect.width, h = rect.height, left = 48, right = 12, top = 12, bottom = 54;
       const plotW = w - left - right, plotH = h - top - bottom, buckets = data.buckets;
       const isDay = period === 'day';
+      chartState = { buckets, isDay, left, top, plotW, plotH, bucketWidth: plotW / buckets.length };
+      tooltip.style.display = 'none';
       document.querySelector('#primary-label').textContent = isDay ? '電力（W）' : '電力量（Wh）';
       const vals = buckets.map(b => isDay ? b.avg_power_w : b.energy_wh);
       const max = Math.max(1, ...vals.filter(v => v !== null));
       c.clearRect(0, 0, w, h); c.font = '12px system-ui'; c.fillStyle = '#53636f'; c.strokeStyle = '#e6ecef'; c.lineWidth = 1;
       for (let i = 0; i <= 4; i++) { const y = top + plotH * i / 4; c.beginPath(); c.moveTo(left, y); c.lineTo(w - right, y); c.stroke(); c.fillText((max * (1 - i / 4)).toFixed(max < 10 ? 1 : 0), 2, y + 4); }
-      const bw = plotW / buckets.length;
+      const bw = chartState.bucketWidth;
       buckets.forEach((b, i) => {
         const x = left + i * bw;
         if (isDay) {
@@ -113,6 +123,35 @@
       const overload = buckets.reduce((sum, b) => sum + b.overload_count, 0);
       document.querySelector('#summary').innerHTML = `<span>電力量 <strong>${energy.toFixed(2)} Wh</strong></span><span>計測済み <strong>${(covered / 3600).toFixed(2)} 時間</strong></span><span>欠測 <strong>${(missing / 3600).toFixed(2)} 時間</strong></span>${overload ? `<span>Overloadサンプル <strong>${overload}</strong></span>` : ''}`;
     }
+    function showBucketTooltip(event) {
+      if (!chartState) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const { buckets, isDay, left, top, plotW, plotH, bucketWidth } = chartState;
+      if (x < left || x >= left + plotW || y < top || y > top + plotH + 18) {
+        tooltip.style.display = 'none';
+        return;
+      }
+      const bucket = buckets[Math.floor((x - left) / bucketWidth)];
+      if (!bucket) return;
+      const formatPart = isDay
+        ? new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        : period === 'month'
+          ? new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', day: 'numeric' })
+          : new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric' });
+      const unit = isDay ? '分' : period === 'month' ? '日' : '月';
+      const range = `${formatPart.format(new Date(bucket.start_ms))}〜${formatPart.format(new Date(bucket.end_ms))}${isDay ? '' : unit}`;
+      const value = isDay
+        ? bucket.avg_power_w === null ? '計測値なし' : `平均電力 ${bucket.avg_power_w.toFixed(2)} W`
+        : `電力量 ${bucket.energy_wh.toFixed(4)} Wh`;
+      const missingMinutes = bucket.missing_seconds / 60;
+      tooltip.innerHTML = `<strong>${range}</strong>${value}<br>欠測 ${missingMinutes.toFixed(1)} 分`;
+      tooltip.style.display = 'block';
+      const wrapWidth = document.querySelector('#chart-wrap').clientWidth;
+      tooltip.style.left = `${Math.max(4, Math.min(wrapWidth - 195, x + 12))}px`;
+      tooltip.style.top = `${Math.max(4, y - 48)}px`;
+    }
     async function load() {
       label.textContent = periodLabel(); status.textContent = '読み込み中…';
       document.querySelectorAll('.toolbar button[id="day"], .toolbar button[id="month"], .toolbar button[id="year"]').forEach(b => b.setAttribute('aria-pressed', String(b.id === period)));
@@ -129,6 +168,9 @@
     }));
     document.querySelector('#previous').addEventListener('click', () => move(-1));
     document.querySelector('#next').addEventListener('click', () => move(1));
+    canvas.addEventListener('pointermove', showBucketTooltip);
+    canvas.addEventListener('pointerdown', showBucketTooltip);
+    canvas.addEventListener('pointerleave', () => { tooltip.style.display = 'none'; });
     window.addEventListener('resize', () => load()); load();
   </script>
 </body>
