@@ -13,6 +13,7 @@
     h1 { font-size: 1.5rem; margin: 0 0 20px; }
     .toolbar, .card { background: white; border: 1px solid #dce3e8; border-radius: 12px; padding: 16px; }
     .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .toolbar input { font: inherit; border: 1px solid #c7d1d9; border-radius: 7px; padding: 7px; }
     button, select { font: inherit; border: 1px solid #c7d1d9; background: white; border-radius: 7px; padding: 7px 11px; }
     button { cursor: pointer; }
     button[aria-pressed="true"] { background: #166b83; color: white; border-color: #166b83; }
@@ -37,6 +38,7 @@
     <section class="toolbar" aria-label="表示期間">
       <button id="day" aria-pressed="true">日</button><button id="month" aria-pressed="false">月</button><button id="year" aria-pressed="false">年</button>
       <button id="previous" aria-label="前の期間">‹</button><span id="period-label"></span><button id="next" aria-label="次の期間">›</button>
+      <input id="date-picker" type="date" aria-label="表示日を選択">
     </section>
     <section class="card">
       <div class="legend"><span class="key"><i class="swatch" style="background:#1685a0"></i><span id="primary-label">電力（W）</span></span><span class="key"><i class="swatch" style="background:#e6a23c"></i>欠測率（下段）</span></div>
@@ -78,7 +80,7 @@
       const ratio = window.devicePixelRatio || 1, rect = canvas.getBoundingClientRect();
       canvas.width = rect.width * ratio; canvas.height = rect.height * ratio;
       const c = canvas.getContext('2d'); c.scale(ratio, ratio);
-      const w = rect.width, h = rect.height, left = 48, right = 12, top = 12, bottom = 54;
+      const w = rect.width, h = rect.height, left = 48, right = 30, top = 12, bottom = 54;
       const plotW = w - left - right, plotH = h - top - bottom, buckets = data.buckets;
       const isDay = period === 'day';
       chartState = { buckets, isDay, left, top, plotW, plotH, bucketWidth: plotW / buckets.length };
@@ -96,15 +98,17 @@
         } else {
           const barH = b.energy_wh / max * plotH; c.fillStyle = '#1685a0'; c.fillRect(x + bw * .18, top + plotH - barH, Math.max(1, bw * .64), barH);
         }
-        const duration = b.end_ms - b.start_ms;
-        const missingRatio = duration > 0 ? Math.max(0, Math.min(1, b.missing_seconds * 1000 / duration)) : 0;
-        const ribbonY = top + plotH + 10;
-        c.fillStyle = '#dce3e8'; c.fillRect(x, ribbonY, Math.max(1, bw), 8);
-        if (missingRatio > 0) {
-          const missingWidth = Math.max(1, bw * missingRatio);
-          c.fillStyle = '#e6a23c'; c.fillRect(x + bw - missingWidth, ribbonY, missingWidth, 8);
-        }
       });
+      c.strokeStyle = '#e6a23c'; c.lineWidth = 2; c.beginPath();
+      buckets.forEach((b, i) => {
+        const duration = b.end_ms - b.start_ms;
+        const rate = duration > 0 ? Math.max(0, Math.min(100, b.missing_seconds * 100000 / duration)) : 0;
+        const x = left + (i + .5) * bw;
+        const y = top + plotH - rate / 100 * plotH;
+        if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+      });
+      c.stroke();
+      c.fillStyle = '#e6a23c'; c.textAlign = 'right'; c.fillText('100%', w - 2, top + 4); c.fillText('0%', w - 2, top + plotH);
       const ticks = period === 'day'
         ? [0, 6, 12, 18, 24].map(hour => ({ position: hour / 24, text: `${hour}:00` }))
         : period === 'month'
@@ -122,7 +126,7 @@
       const totalSeconds = buckets.reduce((sum, b) => sum + (b.end_ms - b.start_ms) / 1000, 0);
       const missingRate = totalSeconds > 0 ? missing / totalSeconds * 100 : 0;
       const overload = buckets.reduce((sum, b) => sum + b.overload_count, 0);
-      document.querySelector('#summary').innerHTML = `<span>電力量 <strong>${energy.toFixed(2)} Wh</strong></span><span>欠測率 <strong>${missingRate.toFixed(1)}%</strong></span>${overload ? `<span>Overloadサンプル <strong>${overload}</strong></span>` : ''}`;
+      document.querySelector('#summary').innerHTML = `<span>電力量 <strong>${energy.toFixed(2)} Wh</strong></span><span>期間全体の欠測率 <strong>${missingRate.toFixed(1)}%</strong></span>${overload ? `<span>Overloadサンプル <strong>${overload}</strong></span>` : ''}`;
     }
     function showBucketTooltip(event) {
       if (!chartState) return;
@@ -166,10 +170,18 @@
       } catch (error) { status.textContent = `データを取得できません: ${error.message}`; }
     }
     ['day', 'month', 'year'].forEach(id => document.querySelector(`#${id}`).addEventListener('click', () => {
+      const [y, m = '01', d = '01'] = cursor.split('-');
       period = id;
-      const [y, m = '01', d = '01'] = cursor.split('-'); cursor = id === 'year' ? y : id === 'month' ? `${y}-${m}` : `${y}-${m}-${d}`;
+      cursor = id === 'year' ? y : id === 'month' ? `${y}-${m}` : `${y}-${m}-${d}`;
       load();
     }));
+    document.querySelector('#date-picker').addEventListener('change', event => {
+      const selected = event.target.value;
+      if (!selected) return;
+      const [y, m, d] = selected.split('-');
+      cursor = period === 'year' ? y : period === 'month' ? `${y}-${m}` : selected;
+      load();
+    });
     document.querySelector('#previous').addEventListener('click', () => move(-1));
     document.querySelector('#next').addEventListener('click', () => move(1));
     canvas.addEventListener('pointermove', showBucketTooltip);
