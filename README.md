@@ -241,14 +241,15 @@ npm run dev -- --config wrangler.validation.toml
 
 ## CI and validation previews
 
-Pull requests run `npm ci`, type checking, tests, and a dry-run build. A
-same-repository pull request then deploys a Worker named
+Pull requests and pushes to `main` run `npm ci`, type checking, tests, and a
+dry-run build on the triggering commit. On pull requests, a same-repository
+change then deploys a Worker named
 `switchbot-plug-worker-pr-<number>` and runs API smoke tests with synthetic
 data. The preview URL and smoke-test result are posted to the pull request.
 Closing the pull request deletes its Worker. Fork pull requests never receive
 Cloudflare secrets and fail the required `fork-pr-check`.
 
-After a successful CI run on `main`, the existing
+On pushes to `main`, the existing
 `switchbot-plug-worker-validation` Worker is updated and smoke-tested. Its URL
 is `https://switchbot-plug-worker-validation.<CLOUDFLARE_WORKERS_SUBDOMAIN>.workers.dev`;
 the latest run and result are available in the
