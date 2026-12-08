@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  push:
+    branches:
+      - main
   pull_request:
     types:
       - opened
@@ -30,6 +33,7 @@ jobs:
 
   fork-pr-check:
     name: fork-pr-check
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Require a same-repository pull request
