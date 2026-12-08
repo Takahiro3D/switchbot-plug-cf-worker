@@ -2,7 +2,7 @@
 
 Cloudflare Workers + D1 backend for storing and querying SwitchBot Plug Mini BLE telemetry.
 
-[![CI](https://github.com/Takahiro3D/switchbot-plug-cf-worker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Takahiro3D/switchbot-plug-cf-worker/actions/workflows/ci.yml?query=branch%3Amain)
+[![CI](https://github.com/Takahiro3D/switchbot-plug-cf-worker/workflows/CI/badge.svg)](https://github.com/Takahiro3D/switchbot-plug-cf-worker/actions/workflows/ci.yml?query=branch%3Amain)
 
 ## Endpoints
 
