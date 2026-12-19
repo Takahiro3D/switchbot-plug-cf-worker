@@ -86,8 +86,18 @@
       const [y, m, d] = selectedDate.split('-');
       return period === 'year' ? `${y}年` : period === 'month' ? `${y}年${Number(m)}月` : `${y}年${Number(m)}月${Number(d)}日`;
     }
+    function bucketGapInfo(b, nowMs) {
+      if (b.start_ms >= nowMs) return { future: true, missingSeconds: 0, totalSeconds: 0, rate: 0 };
+      const effectiveEndMs = Math.min(b.end_ms, nowMs);
+      const totalSeconds = Math.max(0, (effectiveEndMs - b.start_ms) / 1000);
+      const coveredSeconds = Math.min(totalSeconds, b.covered_seconds ?? Math.max(0, (b.end_ms - b.start_ms) / 1000 - b.missing_seconds));
+      const missingSeconds = Math.max(0, totalSeconds - coveredSeconds);
+      const rate = totalSeconds > 0 ? Math.max(0, Math.min(100, missingSeconds / totalSeconds * 100)) : 0;
+      return { future: false, missingSeconds, totalSeconds, rate };
+    }
     function draw(data) {
       lastData = data;
+      const nowMs = Date.now();
       const ratio = window.devicePixelRatio || 1, rect = canvas.getBoundingClientRect();
       canvas.width = rect.width * ratio; canvas.height = rect.height * ratio;
       const c = canvas.getContext('2d'); c.scale(ratio, ratio);
@@ -111,12 +121,13 @@
         }
       });
       c.strokeStyle = '#e6a23c'; c.lineWidth = 2; c.beginPath();
+      let gapLineStarted = false;
       buckets.forEach((b, i) => {
-        const duration = b.end_ms - b.start_ms;
-        const rate = duration > 0 ? Math.max(0, Math.min(100, b.missing_seconds * 100000 / duration)) : 0;
+        const gap = bucketGapInfo(b, nowMs);
+        if (gap.future) { gapLineStarted = false; return; }
         const x = left + (i + .5) * bw;
-        const y = top + plotH - rate / 100 * plotH;
-        if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+        const y = top + plotH - gap.rate / 100 * plotH;
+        if (!gapLineStarted) { c.moveTo(x, y); gapLineStarted = true; } else c.lineTo(x, y);
       });
       c.stroke();
       c.fillStyle = '#e6a23c'; c.textAlign = 'right'; c.fillText('100%', w - 2, top + 4); c.fillText('0%', w - 2, top + plotH);
@@ -133,9 +144,13 @@
       });
       c.textAlign = 'left';
       const energy = buckets.reduce((sum, b) => sum + b.energy_wh, 0);
-      const missing = buckets.reduce((sum, b) => sum + b.missing_seconds, 0);
-      const totalSeconds = buckets.reduce((sum, b) => sum + (b.end_ms - b.start_ms) / 1000, 0);
-      const missingRate = totalSeconds > 0 ? missing / totalSeconds * 100 : 0;
+      const gapTotals = buckets.reduce((acc, b) => {
+        const gap = bucketGapInfo(b, nowMs);
+        acc.missing += gap.missingSeconds;
+        acc.total += gap.totalSeconds;
+        return acc;
+      }, { missing: 0, total: 0 });
+      const missingRate = gapTotals.total > 0 ? gapTotals.missing / gapTotals.total * 100 : 0;
       const overload = buckets.reduce((sum, b) => sum + b.overload_count, 0);
       document.querySelector('#summary').innerHTML = `<span>電力量 <strong>${energy.toFixed(2)} Wh</strong></span><span>期間全体の欠測率 <strong>${missingRate.toFixed(1)}%</strong></span>${overload ? `<span>Overloadサンプル <strong>${overload}</strong></span>` : ''}`;
     }
@@ -170,11 +185,12 @@
       const value = isDay
         ? bucket.avg_power_w === null ? '計測値なし' : `平均電力 ${bucket.avg_power_w.toFixed(2)} W`
         : `電力量 ${bucket.energy_wh.toFixed(4)} Wh`;
-      const bucketMinutes = (bucket.end_ms - bucket.start_ms) / 60_000;
-      const missingMinutes = bucket.missing_seconds / 60;
-      const missingRate = bucketMinutes > 0 ? missingMinutes / bucketMinutes * 100 : 0;
+      const gap = bucketGapInfo(bucket, Date.now());
       const durationText = minutes => minutes >= 60 ? `${(minutes / 60).toFixed(1)} 時間` : `${minutes.toFixed(1)} 分`;
-      tooltip.innerHTML = `<strong>${range}</strong>${value}<br>欠測率 ${missingRate.toFixed(1)}%（${durationText(missingMinutes)} / ${durationText(bucketMinutes)}）`;
+      const gapText = gap.future
+        ? '未計測'
+        : `欠測率 ${gap.rate.toFixed(1)}%（${durationText(gap.missingSeconds / 60)} / ${durationText(gap.totalSeconds / 60)}）`;
+      tooltip.innerHTML = `<strong>${range}</strong>${value}<br>${gapText}`;
       tooltip.style.display = 'block';
       const wrapWidth = document.querySelector('#chart-wrap').clientWidth;
       tooltip.style.left = `${Math.max(4, Math.min(wrapWidth - 195, x + 12))}px`;
