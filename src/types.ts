@@ -2,6 +2,8 @@
  * Types for SwitchBot Plug Mini readings and summaries.
  */
 
+export type SampleType = "change" | "heartbeat";
+
 /**
  * Normalized and validated device reading data.
  */
@@ -17,6 +19,7 @@ export interface ReadingInput {
   sync_utc_time_flag: boolean;
   wifi_rssi: number;
   ble_rssi: number | null;
+  sample_type: SampleType;
 }
 
 /**
@@ -36,6 +39,7 @@ export interface ReadingRow {
   sync_utc_time_flag: number;
   wifi_rssi: number;
   ble_rssi: number | null;
+  sample_type: string;
   received_at_ms: number;
 }
 
@@ -57,6 +61,7 @@ export interface ReadingResponse {
   sync_utc_time_flag: boolean;
   wifi_rssi: number;
   ble_rssi: number | null;
+  sample_type: SampleType;
   received_at_ms: number;
 }
 

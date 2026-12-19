@@ -238,4 +238,64 @@ describe("SwitchBot Plug Mini Worker", () => {
     });
     expect(emptyRes.status).toBe(400);
   });
+
+  it("supports optional sample_type ('change' | 'heartbeat') with backward-compatible default", async () => {
+    const ingestRes = await SELF.fetch("http://localhost/v1/readings/batch", {
+      method: "POST",
+      headers: AUTH_HEADER,
+      body: JSON.stringify({
+        readings: [
+          {
+            mac: "0C:4E:A0:36:08:46",
+            ts_ms: 1700000000000,
+            sequence: 10,
+            is_on: true,
+            power_w: 12.3,
+            wifi_rssi: 70,
+          },
+          {
+            mac: "0C:4E:A0:36:08:46",
+            ts_ms: 1700000060000,
+            sequence: 10,
+            is_on: true,
+            power_w: 12.3,
+            wifi_rssi: 70,
+            sample_type: "heartbeat",
+          },
+        ],
+      }),
+    });
+    expect(ingestRes.status).toBe(200);
+
+    const listRes = await SELF.fetch(
+      "http://localhost/v1/readings?mac=0C:4E:A0:36:08:46&order=asc",
+      { headers: AUTH_HEADER },
+    );
+    expect(listRes.status).toBe(200);
+    const body = (await listRes.json()) as {
+      readings: Array<{ ts_ms: number; sample_type: string }>;
+    };
+    expect(body.readings).toHaveLength(2);
+    expect(body.readings[0].sample_type).toBe("change");
+    expect(body.readings[1].sample_type).toBe("heartbeat");
+
+    const badSampleTypeRes = await SELF.fetch("http://localhost/v1/readings/batch", {
+      method: "POST",
+      headers: AUTH_HEADER,
+      body: JSON.stringify({
+        readings: [
+          {
+            mac: "0C:4E:A0:36:08:46",
+            ts_ms: 1700000120000,
+            sequence: 10,
+            is_on: true,
+            power_w: 12.3,
+            wifi_rssi: 70,
+            sample_type: "invalid",
+          },
+        ],
+      }),
+    });
+    expect(badSampleTypeRes.status).toBe(400);
+  });
 });
