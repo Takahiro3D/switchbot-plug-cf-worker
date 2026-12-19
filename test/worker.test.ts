@@ -276,8 +276,8 @@ describe("SwitchBot Plug Mini Worker", () => {
       readings: Array<{ ts_ms: number; sample_type: string }>;
     };
     expect(body.readings).toHaveLength(2);
-    expect(body.readings[0].sample_type).toBe("change");
-    expect(body.readings[1].sample_type).toBe("heartbeat");
+    expect(body.readings[0]?.sample_type).toBe("change");
+    expect(body.readings[1]?.sample_type).toBe("heartbeat");
 
     const badSampleTypeRes = await SELF.fetch("http://localhost/v1/readings/batch", {
       method: "POST",
