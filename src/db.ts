@@ -86,6 +86,7 @@ function toReadingResponse(row: ReadingRow): ReadingResponse {
     sync_utc_time_flag: row.sync_utc_time_flag === 1,
     wifi_rssi: row.wifi_rssi,
     ble_rssi: row.ble_rssi,
+    sample_type: row.sample_type === "heartbeat" ? "heartbeat" : "change",
     received_at_ms: row.received_at_ms,
   };
 }
@@ -103,8 +104,8 @@ export async function insertReadingsBatch(
     INSERT OR IGNORE INTO plug_readings (
       mac, ts_ms, sequence, is_on, power_w, overload,
       delay_flag, timer_flag, sync_utc_time_flag,
-      wifi_rssi, ble_rssi, received_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      wifi_rssi, ble_rssi, sample_type, received_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   const template = db.prepare(insertSql);
 
@@ -121,6 +122,7 @@ export async function insertReadingsBatch(
       r.sync_utc_time_flag ? 1 : 0,
       r.wifi_rssi,
       r.ble_rssi,
+      r.sample_type,
       receivedAtMs,
     ),
   );
@@ -154,7 +156,7 @@ export async function queryReadings(
     SELECT
       id, mac, ts_ms, sequence, is_on, power_w, overload,
       delay_flag, timer_flag, sync_utc_time_flag,
-      wifi_rssi, ble_rssi, received_at_ms
+      wifi_rssi, ble_rssi, sample_type, received_at_ms
     FROM plug_readings
     ${whereSql}
     ORDER BY ts_ms ${orderSql}, id ${orderSql}
