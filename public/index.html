@@ -86,18 +86,19 @@
       const [y, m, d] = selectedDate.split('-');
       return period === 'year' ? `${y}年` : period === 'month' ? `${y}年${Number(m)}月` : `${y}年${Number(m)}月${Number(d)}日`;
     }
-    function bucketGapInfo(b, nowMs) {
-      if (b.start_ms >= nowMs) return { future: true, missingSeconds: 0, totalSeconds: 0, rate: 0 };
-      const effectiveEndMs = Math.min(b.end_ms, nowMs);
-      const totalSeconds = Math.max(0, (effectiveEndMs - b.start_ms) / 1000);
-      const coveredSeconds = Math.min(totalSeconds, b.covered_seconds ?? Math.max(0, (b.end_ms - b.start_ms) / 1000 - b.missing_seconds));
+    function bucketGapInfo(b, nowMs, graceMs = 120000) {
+      if (b.start_ms >= nowMs) return { future: true, inProgress: false, missingSeconds: 0, totalSeconds: 0, rate: 0 };
+      if (b.end_ms > nowMs - graceMs) return { future: true, inProgress: true, missingSeconds: 0, totalSeconds: 0, rate: 0 };
+      const totalSeconds = Math.max(0, (b.end_ms - b.start_ms) / 1000);
+      const coveredSeconds = Math.min(totalSeconds, b.covered_seconds ?? Math.max(0, totalSeconds - b.missing_seconds));
       const missingSeconds = Math.max(0, totalSeconds - coveredSeconds);
       const rate = totalSeconds > 0 ? Math.max(0, Math.min(100, missingSeconds / totalSeconds * 100)) : 0;
-      return { future: false, missingSeconds, totalSeconds, rate };
+      return { future: false, inProgress: false, missingSeconds, totalSeconds, rate };
     }
     function draw(data) {
       lastData = data;
       const nowMs = Date.now();
+      const graceMs = (data.max_gap_sec ?? 120) * 1000;
       const ratio = window.devicePixelRatio || 1, rect = canvas.getBoundingClientRect();
       canvas.width = rect.width * ratio; canvas.height = rect.height * ratio;
       const c = canvas.getContext('2d'); c.scale(ratio, ratio);
@@ -123,7 +124,7 @@
       c.strokeStyle = '#e6a23c'; c.lineWidth = 2; c.beginPath();
       let gapLineStarted = false;
       buckets.forEach((b, i) => {
-        const gap = bucketGapInfo(b, nowMs);
+        const gap = bucketGapInfo(b, nowMs, graceMs);
         if (gap.future) { gapLineStarted = false; return; }
         const x = left + (i + .5) * bw;
         const y = top + plotH - gap.rate / 100 * plotH;
@@ -145,7 +146,7 @@
       c.textAlign = 'left';
       const energy = buckets.reduce((sum, b) => sum + b.energy_wh, 0);
       const gapTotals = buckets.reduce((acc, b) => {
-        const gap = bucketGapInfo(b, nowMs);
+        const gap = bucketGapInfo(b, nowMs, graceMs);
         acc.missing += gap.missingSeconds;
         acc.total += gap.totalSeconds;
         return acc;
@@ -185,11 +186,14 @@
       const value = isDay
         ? bucket.avg_power_w === null ? '計測値なし' : `平均電力 ${bucket.avg_power_w.toFixed(2)} W`
         : `電力量 ${bucket.energy_wh.toFixed(4)} Wh`;
-      const gap = bucketGapInfo(bucket, Date.now());
+      const graceMs = (lastData?.max_gap_sec ?? 120) * 1000;
+      const gap = bucketGapInfo(bucket, Date.now(), graceMs);
       const durationText = minutes => minutes >= 60 ? `${(minutes / 60).toFixed(1)} 時間` : `${minutes.toFixed(1)} 分`;
-      const gapText = gap.future
-        ? '未計測'
-        : `欠測率 ${gap.rate.toFixed(1)}%（${durationText(gap.missingSeconds / 60)} / ${durationText(gap.totalSeconds / 60)}）`;
+      const gapText = gap.inProgress
+        ? '計測中'
+        : gap.future
+          ? '未計測'
+          : `欠測率 ${gap.rate.toFixed(1)}%（${durationText(gap.missingSeconds / 60)} / ${durationText(gap.totalSeconds / 60)}）`;
       tooltip.innerHTML = `<strong>${range}</strong>${value}<br>${gapText}`;
       tooltip.style.display = 'block';
       const wrapWidth = document.querySelector('#chart-wrap').clientWidth;
@@ -204,7 +208,7 @@
       try {
         const response = await fetch(`/dashboard-api/v1/series?period=${period}&date=${encodeURIComponent(getCursor())}&mac=${encodeURIComponent(mac)}`);
         const data = await response.json(); if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        draw(data); status.textContent = `MAC ${data.mac} · 欠測率は下段の帯に表示 · OFF/Overloadでも保存電力値を集計`;
+        draw(data); status.textContent = `MAC ${data.mac} `;
       } catch (error) { status.textContent = `データを取得できません: ${error.message}`; }
     }
     ['day', 'month', 'year'].forEach(id => document.querySelector(`#${id}`).addEventListener('click', () => {
