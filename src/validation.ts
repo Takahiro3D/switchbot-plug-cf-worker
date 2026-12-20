@@ -135,6 +135,14 @@ function validateReadingItem(item: unknown, index: number): ReadingInput {
     bleRssi = requireIntInRange(obj.ble_rssi, -128, 0, `${prefix}.ble_rssi`);
   }
 
+  let sampleType: "change" | "heartbeat" = "change";
+  if (obj.sample_type !== undefined && obj.sample_type !== null) {
+    if (obj.sample_type !== "change" && obj.sample_type !== "heartbeat") {
+      throw new ValidationError(`${prefix}.sample_type must be 'change' or 'heartbeat'`);
+    }
+    sampleType = obj.sample_type;
+  }
+
   return {
     mac,
     ts_ms: tsMs,
@@ -147,6 +155,7 @@ function validateReadingItem(item: unknown, index: number): ReadingInput {
     sync_utc_time_flag: syncUtcTimeFlag,
     wifi_rssi: wifiRssi,
     ble_rssi: bleRssi,
+    sample_type: sampleType,
   };
 }
 
